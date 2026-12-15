@@ -3,7 +3,9 @@ importScripts('core.js');
 const core = globalThis.RedditJpegCore;
 const MENU_ID = 'reddit-jpeg-saver-download';
 const OFFSCREEN_PATH = 'offscreen.html';
+const NATIVE_HOST_NAME = 'com.yuup.reddit_jpeg_saver';
 const DEFAULT_SETTINGS = {
+  saveLocation: 'pictures',
   downloadPrompt: 'default',
   includeSubreddit: false,
   jpegQuality: 0.95,
@@ -13,6 +15,8 @@ let creatingOffscreenPromise = null;
 let pendingOffscreenOps = 0;
 let badgeTimer = null;
 const activeBlobDownloads = new Map();
+const pendingFilenamesByBlobUrl = new Map();
+const pendingFilenamesById = new Map();
 
 function ensureContextMenu() {
   chrome.contextMenus.removeAll(() => {
@@ -27,6 +31,25 @@ function ensureContextMenu() {
 
 chrome.runtime.onInstalled.addListener(ensureContextMenu);
 chrome.runtime.onStartup.addListener(ensureContextMenu);
+
+// Defend our download filename against other extensions (e.g. Imageye) that listen
+// to onDeterminingFilename and call suggest() with no arguments, which otherwise
+// causes Chromium to drop chrome.downloads.download's `filename` parameter.
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  if (item.byExtensionId !== chrome.runtime.id) {
+    suggest();
+    return;
+  }
+  const desired =
+    pendingFilenamesByBlobUrl.get(item.finalUrl) ||
+    pendingFilenamesByBlobUrl.get(item.url) ||
+    pendingFilenamesById.get(item.id);
+  if (desired) {
+    suggest({ filename: desired, conflictAction: 'uniquify' });
+  } else {
+    suggest();
+  }
+});
 
 function setBadge(text, color, autoClearMs = 0) {
   if (badgeTimer) {
@@ -48,6 +71,7 @@ function setBadge(text, color, autoClearMs = 0) {
 async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
   return {
+    saveLocation: stored.saveLocation || 'pictures',
     downloadPrompt: stored.downloadPrompt || 'default',
     includeSubreddit: Boolean(stored.includeSubreddit),
     jpegQuality: Number(stored.jpegQuality) || 0.95,
@@ -61,6 +85,18 @@ async function saveLastResult(result) {
       timestamp: Date.now(),
     },
   });
+}
+
+async function notifyTabToast(tab, payload) {
+  if (!tab || typeof tab.id !== 'number' || tab.id < 0) return;
+  try {
+    await chrome.tabs.sendMessage(tab.id, {
+      type: 'SHOW_SAVE_TOAST',
+      ...payload,
+    });
+  } catch {
+    // Non-Reddit or restricted tab without content script; toolbar badge still shows status.
+  }
 }
 
 async function hasOffscreenDocument() {
@@ -87,7 +123,7 @@ async function ensureOffscreenDocument() {
       url: OFFSCREEN_PATH,
       reasons: ['BLOBS'],
       justification:
-        'Fetch original non-WebP image bytes, convert to JPEG when needed, and create Blob URLs.',
+        'Fetch original non-WebP image bytes, convert to JPEG when needed, and prepare downloadable blobs.',
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : '';
@@ -135,6 +171,10 @@ async function maybeCloseOffscreenDocument() {
 
 async function cleanupFinishedDownload(downloadId, blobUrl) {
   activeBlobDownloads.delete(downloadId);
+  pendingFilenamesById.delete(downloadId);
+  if (blobUrl) {
+    pendingFilenamesByBlobUrl.delete(blobUrl);
+  }
   try {
     await chrome.storage.session.remove(`blobDownload_${downloadId}`);
   } catch {
@@ -163,6 +203,44 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   if (!blobUrl) return;
   await cleanupFinishedDownload(delta.id, blobUrl);
 });
+
+async function saveViaNativeHost({ filename, base64Data, directory }) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendNativeMessage(
+        NATIVE_HOST_NAME,
+        {
+          action: 'save_jpeg',
+          directory,
+          filename,
+          base64Data,
+        },
+        (resp) => {
+          const err = chrome.runtime.lastError;
+          if (err) {
+            resolve({ ok: false, unavailable: true, error: err.message });
+            return;
+          }
+          if (!resp || !resp.ok) {
+            resolve({
+              ok: false,
+              unavailable: false,
+              error: resp?.error || 'Native host returned an error',
+            });
+            return;
+          }
+          resolve(resp);
+        }
+      );
+    } catch (err) {
+      resolve({
+        ok: false,
+        unavailable: true,
+        error: err && err.message ? err.message : 'Native messaging error',
+      });
+    }
+  });
+}
 
 async function fetchRedditJsonTitle(permalink) {
   if (!permalink) return null;
@@ -294,6 +372,57 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       isRedditPage: ctx.isRedditPage,
     });
 
+    // Primary path: write directly into ~/Pictures via native messaging host.
+    if (settings.saveLocation === 'pictures' && prep.base64Data) {
+      const nativeResp = await saveViaNativeHost({
+        filename,
+        base64Data: prep.base64Data,
+        directory: 'pictures',
+      });
+
+      if (nativeResp && nativeResp.ok) {
+        await revokeBlobUrl(prep.blobUrl);
+        preparedBlobUrl = '';
+
+        const finalName = nativeResp.filename || filename;
+        const displayDir = nativeResp.displayDir || '~/Pictures';
+
+        await saveLastResult({
+          ok: true,
+          filename: finalName,
+          savedPath: nativeResp.savedPath || '',
+          displayDir,
+          savedVia: 'native-pictures',
+          wasTranscoded: Boolean(prep.wasTranscoded),
+          originalFormat: prep.originalFormat || 'jpeg',
+          byteLength: prep.byteLength || nativeResp.byteLength || 0,
+          width: prep.width || null,
+          height: prep.height || null,
+          sourceUrl: prep.sourceUrl || srcUrl,
+          title,
+        });
+
+        await notifyTabToast(tab, {
+          ok: true,
+          filename: finalName,
+          displayDir,
+          wasTranscoded: Boolean(prep.wasTranscoded),
+          originalFormat: prep.originalFormat || 'jpeg',
+          byteLength: prep.byteLength || 0,
+        });
+
+        if (prep.wasTranscoded) {
+          setBadge('CVT', '#ffb300', 3500);
+        } else {
+          setBadge('JPG', '#00c853', 3500);
+        }
+        return;
+      }
+    }
+
+    // Fallback / Chrome Downloads path (protected by onDeterminingFilename listener).
+    pendingFilenamesByBlobUrl.set(prep.blobUrl, filename);
+
     const downloadOpts = {
       url: prep.blobUrl,
       filename,
@@ -306,6 +435,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 
     const downloadId = await chrome.downloads.download(downloadOpts);
+    pendingFilenamesById.set(downloadId, filename);
     activeBlobDownloads.set(downloadId, prep.blobUrl);
     await chrome.storage.session.set({ [`blobDownload_${downloadId}`]: prep.blobUrl });
     preparedBlobUrl = '';
@@ -313,6 +443,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await saveLastResult({
       ok: true,
       filename,
+      displayDir: 'Downloads',
+      savedVia: 'chrome-downloads',
       wasTranscoded: Boolean(prep.wasTranscoded),
       originalFormat: prep.originalFormat || 'jpeg',
       byteLength: prep.byteLength || 0,
@@ -322,13 +454,21 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       title,
     });
 
+    await notifyTabToast(tab, {
+      ok: true,
+      filename,
+      displayDir: 'Downloads',
+      wasTranscoded: Boolean(prep.wasTranscoded),
+      originalFormat: prep.originalFormat || 'jpeg',
+      byteLength: prep.byteLength || 0,
+    });
+
     if (prep.wasTranscoded) {
       setBadge('CVT', '#ffb300', 3500);
     } else {
       setBadge('JPG', '#00c853', 3500);
     }
 
-    // Handle downloads that complete synchronously before onChanged listener fires.
     try {
       const [item] = await chrome.downloads.search({ id: downloadId });
       if (item && (item.state === 'complete' || item.state === 'interrupted')) {
@@ -339,12 +479,18 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
   } catch (err) {
     if (preparedBlobUrl) {
+      pendingFilenamesByBlobUrl.delete(preparedBlobUrl);
       await revokeBlobUrl(preparedBlobUrl);
     }
+    const errMsg = err && err.message ? err.message : 'Download failed';
     await saveLastResult({
       ok: false,
-      error: err && err.message ? err.message : 'Download failed',
+      error: errMsg,
       sourceUrl: info.srcUrl || '',
+    });
+    await notifyTabToast(tab, {
+      ok: false,
+      error: errMsg,
     });
     setBadge('!', '#ff1744', 4500);
   } finally {

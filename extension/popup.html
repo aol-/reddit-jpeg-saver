@@ -23,7 +23,7 @@
     }
 
     body {
-      width: 340px;
+      width: 350px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -131,6 +131,20 @@
       border: 1px solid rgba(255, 77, 79, 0.35);
     }
 
+    .pill-muted {
+      color: var(--text);
+      background: rgba(139, 155, 176, 0.16);
+      border: 1px solid var(--border);
+    }
+
+    .host-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+    }
+
     .field {
       margin-bottom: 10px;
     }
@@ -203,7 +217,7 @@
       <img src="icons/icon48.png" alt="">
       <span>Reddit JPEG Saver</span>
     </div>
-    <span class="ver">v1.0.0</span>
+    <span class="ver">v1.1.0</span>
   </div>
 
   <div class="panel">
@@ -212,10 +226,25 @@
   </div>
 
   <div class="panel">
+    <div class="panel-title">Save Destination</div>
+    <div class="host-row" id="nativeHostRow">
+      <span class="status-empty">Checking ~/Pictures native host...</span>
+    </div>
+  </div>
+
+  <div class="panel">
     <div class="panel-title">Settings</div>
 
     <div class="field">
-      <label for="downloadPrompt">Save Dialog Behavior</label>
+      <label for="saveLocation">Save Location</label>
+      <select id="saveLocation">
+        <option value="pictures">~/Pictures folder (Direct)</option>
+        <option value="downloads">Chrome Downloads folder</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="downloadPrompt">Chrome Downloads Prompt (fallback mode)</label>
       <select id="downloadPrompt">
         <option value="default">Respect Chrome setting</option>
         <option value="ask">Always ask where to save</option>

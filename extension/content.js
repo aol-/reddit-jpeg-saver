@@ -1,14 +1,32 @@
 (() => {
   'use strict';
 
-  if (window.__redditJpegSaverLoaded) return;
-  window.__redditJpegSaverLoaded = true;
+  // Clean up any previous injection cleanly (also supersedes legacy v1.0.0 boolean guard
+  // so reloading the extension works immediately on already-open Reddit tabs).
+  if (window.__redditJpegSaverAbort) {
+    try {
+      window.__redditJpegSaverAbort.abort();
+    } catch {
+      // Ignore stale abort controller errors.
+    }
+  }
+  if (window.__redditJpegSaverMsgListener) {
+    try {
+      chrome.runtime.onMessage.removeListener(window.__redditJpegSaverMsgListener);
+    } catch {
+      // Ignore invalidated runtime context errors.
+    }
+  }
+
+  const lifecycle = new AbortController();
+  window.__redditJpegSaverAbort = lifecycle;
 
   const core = globalThis.RedditJpegCore;
   if (!core) return;
 
   const CONTEXT_TTL_MS = 30000;
   let lastContext = null;
+  let toastHideTimer = null;
 
   function closestComposed(startNode, selector) {
     let node = startNode;
@@ -149,7 +167,7 @@
     const linkEl = imgEl ? closestComposed(imgEl, 'a[href]') : null;
     if (linkEl && linkEl.href) {
       const linkInfo = core.extractRedditMediaInfo(linkEl.href);
-      if (linkInfo.isIReddit) {
+      if (linkInfo.isIReddit || linkInfo.isMediaReddit) {
         domOriginalUrl = linkInfo.cleanUrl;
       }
     }
@@ -170,7 +188,7 @@
       const contentInfo = core.extractRedditMediaInfo(contentUrl);
       const srcInfo = core.extractRedditMediaInfo(srcUrl);
       if (
-        contentInfo.isIReddit &&
+        (contentInfo.isIReddit || contentInfo.isMediaReddit) &&
         (!srcInfo.mediaId ||
           !contentInfo.mediaId ||
           srcInfo.mediaId.toLowerCase() === contentInfo.mediaId.toLowerCase())
@@ -269,7 +287,7 @@
         const dataUrl = thing.getAttribute('data-url') || '';
         const dataInfo = core.extractRedditMediaInfo(dataUrl);
         const isGallery = Boolean(closestComposed(imgEl, '.gallery-item, .media-gallery'));
-        if (dataInfo.isIReddit && !isGallery) {
+        if ((dataInfo.isIReddit || dataInfo.isMediaReddit) && !isGallery) {
           domOriginalUrl = dataInfo.cleanUrl;
         }
       }
@@ -288,7 +306,7 @@
         const linkEl = closestComposed(imgEl, 'a[href]');
         if (linkEl && linkEl.href) {
           const linkInfo = core.extractRedditMediaInfo(linkEl.href);
-          if (linkInfo.isIReddit) domOriginalUrl = linkInfo.cleanUrl;
+          if (linkInfo.isIReddit || linkInfo.isMediaReddit) domOriginalUrl = linkInfo.cleanUrl;
         }
       }
     }
@@ -368,6 +386,118 @@
     };
   }
 
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function showSaveToast(payload) {
+    if (window !== window.top || !document.documentElement) return;
+    const hostId = 'reddit-jpeg-saver-toast-host';
+    let host = document.getElementById(hostId);
+    if (!host) {
+      host = document.createElement('div');
+      host.id = hostId;
+      host.style.cssText =
+        'position:fixed;right:18px;bottom:18px;z-index:2147483647;pointer-events:none;';
+      document.documentElement.appendChild(host);
+    }
+    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '';
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .toast {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: rgba(13, 18, 26, 0.96);
+        color: #eef4fc;
+        border: 1px solid ${payload.ok ? 'rgba(0, 210, 106, 0.55)' : 'rgba(255, 77, 79, 0.65)'};
+        border-radius: 10px;
+        padding: 11px 14px;
+        max-width: 390px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        font-size: 12.5px;
+        line-height: 1.4;
+        opacity: 0;
+        transform: translateY(8px);
+        transition: opacity 0.18s ease, transform 0.18s ease;
+      }
+      .toast.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+      .hdr {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-weight: 700;
+        margin-bottom: 4px;
+        font-size: 11px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: ${payload.ok ? (payload.wasTranscoded ? '#ffb300' : '#00d26a') : '#ff4d4f'};
+      }
+      .file {
+        color: #ffffff;
+        font-weight: 600;
+        word-break: break-word;
+      }
+      .meta {
+        color: #8ea0b8;
+        font-size: 11px;
+        margin-top: 3px;
+      }
+    `;
+
+    const card = document.createElement('div');
+    card.className = 'toast';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'hdr';
+    if (!payload.ok) {
+      hdr.textContent = 'Reddit JPEG Saver — Error';
+    } else if (payload.wasTranscoded) {
+      const orig = String(payload.originalFormat || 'image').toUpperCase();
+      hdr.textContent = `Converted ${orig} \u2192 JPEG`;
+    } else {
+      hdr.textContent = 'Saved Original JPEG';
+    }
+
+    const fileEl = document.createElement('div');
+    fileEl.className = 'file';
+    fileEl.textContent = payload.ok
+      ? `${payload.displayDir || '~/Pictures'}/${payload.filename || 'image.jpg'}`
+      : payload.error || 'Save failed';
+
+    card.appendChild(hdr);
+    card.appendChild(fileEl);
+
+    if (payload.ok && payload.byteLength) {
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = formatBytes(payload.byteLength);
+      card.appendChild(meta);
+    }
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+
+    requestAnimationFrame(() => card.classList.add('visible'));
+
+    if (toastHideTimer) clearTimeout(toastHideTimer);
+    toastHideTimer = setTimeout(() => {
+      card.classList.remove('visible');
+      setTimeout(() => {
+        if (host && host.parentNode && !card.classList.contains('visible')) {
+          host.remove();
+        }
+      }, 220);
+    }, 3800);
+  }
+
   document.addEventListener(
     'contextmenu',
     (event) => {
@@ -376,26 +506,39 @@
       if (!imgEl && !core.isRedditHost(window.location.hostname)) return;
       lastContext = extractContext(imgEl, path);
     },
-    true
+    { capture: true, signal: lifecycle.signal }
   );
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || msg.type !== 'GET_CONTEXT_FOR_IMAGE') return false;
+  function onRuntimeMessage(msg, _sender, sendResponse) {
+    if (!msg) return false;
 
-    const reqSrc = msg.srcUrl || '';
-    const now = Date.now();
-    if (
-      lastContext &&
-      now - lastContext.capturedAt <= CONTEXT_TTL_MS &&
-      (!reqSrc || !lastContext.srcUrl || isSameMediaUrl(lastContext.srcUrl, reqSrc))
-    ) {
-      sendResponse(lastContext);
+    if (msg.type === 'SHOW_SAVE_TOAST') {
+      showSaveToast(msg);
+      sendResponse({ ok: true });
       return false;
     }
 
-    const matchedImg = findImgBySrcUrl(reqSrc);
-    const fresh = extractContext(matchedImg, [], reqSrc);
-    sendResponse(fresh);
+    if (msg.type === 'GET_CONTEXT_FOR_IMAGE') {
+      const reqSrc = msg.srcUrl || '';
+      const now = Date.now();
+      if (
+        lastContext &&
+        now - lastContext.capturedAt <= CONTEXT_TTL_MS &&
+        (!reqSrc || !lastContext.srcUrl || isSameMediaUrl(lastContext.srcUrl, reqSrc))
+      ) {
+        sendResponse(lastContext);
+        return false;
+      }
+
+      const matchedImg = findImgBySrcUrl(reqSrc);
+      const fresh = extractContext(matchedImg, [], reqSrc);
+      sendResponse(fresh);
+      return false;
+    }
+
     return false;
-  });
+  }
+
+  window.__redditJpegSaverMsgListener = onRuntimeMessage;
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
 })();

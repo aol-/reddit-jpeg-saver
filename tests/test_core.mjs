@@ -123,7 +123,62 @@ function assertArrayEqual(actual, expected, message) {
   );
 }
 
-// 3. external-preview.redd.it NOT rewritten to i.redd.it
+// 3. media.redd.it/v1/ CDN master (?v=M) resolution & slug extraction
+{
+  const mediaV6 =
+    'https://media.redd.it/v1/ryo-takemasa-autumn-in-the-water-mirror-2019_035EZ93D7qvzhBej9vAzWw.jpg?v=6';
+  const info = core.extractRedditMediaInfo(mediaV6);
+  assertEqual(info.isMediaReddit, true, 'Identifies media.redd.it host');
+  assertEqual(info.mediaId, '035EZ93D7qvzhBej9vAzWw', 'Extracts 22-char media.redd.it media ID');
+  assertEqual(
+    info.titleSlug,
+    'ryo-takemasa-autumn-in-the-water-mirror-2019',
+    'Extracts title slug from media.redd.it/v1/<slug>_<id>'
+  );
+
+  const mediaCands = core.buildCandidateUrls({ srcUrl: mediaV6 });
+  assertEqual(
+    mediaCands[0],
+    'https://media.redd.it/v1/ryo-takemasa-autumn-in-the-water-mirror-2019_035EZ93D7qvzhBej9vAzWw.jpg?v=M',
+    'Prioritizes ?v=M master resolution on media.redd.it/v1/'
+  );
+  assertEqual(
+    mediaCands[1],
+    'https://media.redd.it/v1/035EZ93D7qvzhBej9vAzWw.jpg?v=M',
+    'Includes bare media ID ?v=M candidate on media.redd.it/v1/'
+  );
+  assertEqual(
+    mediaCands[mediaCands.length - 1],
+    mediaV6,
+    'Keeps original media.redd.it URL as fallback'
+  );
+
+  const mediaSlugFilename = core.buildDownloadFilename({
+    title: '',
+    srcUrl: mediaV6,
+    pageUrl: mediaV6,
+    isRedditPage: false,
+  });
+  assertEqual(
+    mediaSlugFilename,
+    'ryo takemasa autumn in the water mirror 2019.jpg',
+    'Falls back to humanized media.redd.it title slug when DOM title absent'
+  );
+
+  const mediaTitleFilename = core.buildDownloadFilename({
+    title: 'Ryo Takemasa - Autumn in the Water Mirror (2019)',
+    srcUrl: mediaV6,
+    pageUrl: 'https://www.reddit.com/user/example/upvoted/',
+    isRedditPage: true,
+  });
+  assertEqual(
+    mediaTitleFilename,
+    'Ryo Takemasa - Autumn in the Water Mirror (2019).jpg',
+    'Preserves exact Reddit post title for media.redd.it image'
+  );
+}
+
+// 3b. external-preview.redd.it NOT rewritten to i.redd.it
 {
   const extUrl =
     'https://external-preview.redd.it/SomeHash123.jpg?auto=webp&s=abcdef';

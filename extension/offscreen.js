@@ -4,6 +4,7 @@
   const core = globalThis.RedditJpegCore;
   const FETCH_TIMEOUT_MS = 15000;
   const BLOB_TTL_MS = 10 * 60 * 1000;
+  const MAX_NATIVE_BASE64_BYTES = 40 * 1024 * 1024;
   const activeBlobs = new Map();
 
   function trackBlobUrl(blobUrl) {
@@ -32,6 +33,18 @@
     }
   }
 
+  function uint8ToBase64(bytes) {
+    if (typeof bytes.toBase64 === 'function') {
+      return bytes.toBase64();
+    }
+    const CHUNK = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+    }
+    return btoa(parts.join(''));
+  }
+
   async function fetchImageBytes(url, { useNoReferrer = true } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -42,7 +55,8 @@
         cache: 'no-store',
         signal: controller.signal,
         headers: {
-          Accept: 'image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5',
+          // Request native JPEG without advertising WebP/AVIF or PNG (media.redd.it transcodes JPEGs to PNG when image/png is listed).
+          Accept: 'image/jpeg,*/*;q=0.5',
         },
       });
       if (!res.ok) {
@@ -99,12 +113,13 @@
     }
   }
 
-  function hasRemainingIReddItJpegCandidate(candidates, startIndex) {
+  function hasRemainingDirectRedditJpegCandidate(candidates, startIndex) {
     for (let j = startIndex; j < candidates.length; j++) {
       try {
         const parsed = new URL(candidates[j]);
+        const host = parsed.hostname.toLowerCase();
         if (
-          parsed.hostname.toLowerCase() === 'i.redd.it' &&
+          (host === 'i.redd.it' || host === 'media.redd.it') &&
           /\.(?:jpe?g)$/i.test(parsed.pathname)
         ) {
           return true;
@@ -114,6 +129,20 @@
       }
     }
     return false;
+  }
+
+  function buildSuccessPayload(jpegBytes, blob, meta) {
+    const blobUrl = URL.createObjectURL(blob);
+    trackBlobUrl(blobUrl);
+    const base64Data =
+      jpegBytes.byteLength <= MAX_NATIVE_BASE64_BYTES ? uint8ToBase64(jpegBytes) : '';
+    return {
+      ok: true,
+      blobUrl,
+      base64Data,
+      byteLength: jpegBytes.byteLength,
+      ...meta,
+    };
   }
 
   async function handleFetchAndPrepare(candidates, jpegQuality) {
@@ -134,16 +163,11 @@
 
       if (fetched.format === 'jpeg') {
         const blob = new Blob([fetched.bytes], { type: 'image/jpeg' });
-        const blobUrl = URL.createObjectURL(blob);
-        trackBlobUrl(blobUrl);
-        return {
-          ok: true,
-          blobUrl,
+        return buildSuccessPayload(fetched.bytes, blob, {
           sourceUrl: fetched.finalUrl,
           wasTranscoded: false,
           originalFormat: 'jpeg',
-          byteLength: fetched.bytes.byteLength,
-        };
+        });
       }
 
       if (!bestNonJpeg) {
@@ -154,13 +178,14 @@
         };
       }
 
-      let isIRedditUrl = false;
+      let isDirectReddit = false;
       try {
-        isIRedditUrl = new URL(url).hostname.toLowerCase() === 'i.redd.it';
+        const host = new URL(url).hostname.toLowerCase();
+        isDirectReddit = host === 'i.redd.it' || host === 'media.redd.it';
       } catch {
-        isIRedditUrl = false;
+        isDirectReddit = false;
       }
-      if (isIRedditUrl && !hasRemainingIReddItJpegCandidate(candidates, i + 1)) {
+      if (isDirectReddit && !hasRemainingDirectRedditJpegCandidate(candidates, i + 1)) {
         break;
       }
     }
@@ -172,16 +197,11 @@
       if (retried.ok) {
         if (retried.format === 'jpeg') {
           const blob = new Blob([retried.bytes], { type: 'image/jpeg' });
-          const blobUrl = URL.createObjectURL(blob);
-          trackBlobUrl(blobUrl);
-          return {
-            ok: true,
-            blobUrl,
+          return buildSuccessPayload(retried.bytes, blob, {
             sourceUrl: retried.finalUrl,
             wasTranscoded: false,
             originalFormat: 'jpeg',
-            byteLength: retried.bytes.byteLength,
-          };
+          });
         }
         bestNonJpeg = {
           bytes: retried.bytes,
@@ -199,18 +219,14 @@
         bestNonJpeg.format,
         jpegQuality
       );
-      const blobUrl = URL.createObjectURL(encoded.blob);
-      trackBlobUrl(blobUrl);
-      return {
-        ok: true,
-        blobUrl,
+      const jpegBytes = new Uint8Array(await encoded.blob.arrayBuffer());
+      return buildSuccessPayload(jpegBytes, encoded.blob, {
         sourceUrl: bestNonJpeg.url,
         wasTranscoded: true,
         originalFormat: bestNonJpeg.format,
         width: encoded.width,
         height: encoded.height,
-        byteLength: encoded.blob.size,
-      };
+      });
     }
 
     return { ok: false, error: lastError };

@@ -78,6 +78,7 @@
     const empty = {
       cleanUrl: '',
       host: '',
+      pathname: '',
       basename: '',
       stem: '',
       ext: '',
@@ -86,6 +87,7 @@
       hasV0: false,
       isPreview: false,
       isIReddit: false,
+      isMediaReddit: false,
       isExternalPreview: false,
     };
     if (!rawUrl || typeof rawUrl !== 'string') return empty;
@@ -101,6 +103,7 @@
     const host = parsed.hostname.toLowerCase();
     const isPreview = host === 'preview.redd.it';
     const isIReddit = host === 'i.redd.it';
+    const isMediaReddit = host === 'media.redd.it';
     const isExternalPreview = host === 'external-preview.redd.it';
 
     const segments = parsed.pathname.split('/').filter(Boolean);
@@ -122,11 +125,20 @@
       } else {
         mediaId = stem;
       }
+    } else if (isMediaReddit) {
+      const mediaMatch = stem.match(/^(.+)_([a-zA-Z0-9]{16,32})$/);
+      if (mediaMatch) {
+        titleSlug = mediaMatch[1];
+        mediaId = mediaMatch[2];
+      } else {
+        mediaId = stem;
+      }
     }
 
     return {
       cleanUrl,
       host,
+      pathname: parsed.pathname,
       basename,
       stem,
       ext,
@@ -135,6 +147,7 @@
       hasV0,
       isPreview,
       isIReddit,
+      isMediaReddit,
       isExternalPreview,
     };
   }
@@ -220,6 +233,18 @@
         pushIReddItVariants(srcInfo.mediaId, srcInfo.ext);
       }
       // Keep the signed preview URL intact as fallback because preview.redd.it rejects stripped ?s= signatures.
+      pushCandidate(srcInfo.cleanUrl || srcUrl);
+    } else if (srcInfo.isMediaReddit) {
+      const pathStr = srcInfo.pathname || '';
+      if (/\.webp$/i.test(pathStr)) {
+        pushCandidate(`https://media.redd.it${pathStr.replace(/\.webp$/i, '.jpg')}?v=M`);
+      }
+      if (pathStr) {
+        pushCandidate(`https://media.redd.it${pathStr}?v=M`);
+      }
+      if (srcInfo.mediaId) {
+        pushCandidate(`https://media.redd.it/v1/${srcInfo.mediaId}.jpg?v=M`);
+      }
       pushCandidate(srcInfo.cleanUrl || srcUrl);
     } else if (srcInfo.isIReddit) {
       if (srcInfo.basename) {
@@ -466,7 +491,7 @@
     if (/^r\/[A-Za-z0-9_]+$/i.test(title)) return '';
     if (
       (source === 'img-alt' || source === 'document-title') &&
-      /^(?:https?:\/\/)?(?:i|preview|external-preview)\.redd\.it\b/i.test(title)
+      /^(?:https?:\/\/)?(?:i|preview|external-preview|media)\.redd\.it\b/i.test(title)
     ) {
       return '';
     }
@@ -588,7 +613,9 @@
     const cleanedTitle = cleanRedditTitle(title, 'post');
     const srcInfo = extractRedditMediaInfo(srcUrl);
     const pageInfo = parseRedditPermalink(pageUrl);
-    const redditContext = Boolean(isRedditPage || srcInfo.isPreview || srcInfo.isIReddit);
+    const redditContext = Boolean(
+      isRedditPage || srcInfo.isPreview || srcInfo.isIReddit || srcInfo.isMediaReddit
+    );
 
     let baseName = '';
     if (redditContext) {

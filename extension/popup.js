@@ -1,16 +1,20 @@
 (() => {
   'use strict';
 
+  const NATIVE_HOST_NAME = 'com.yuup.reddit_jpeg_saver';
   const DEFAULT_SETTINGS = {
+    saveLocation: 'pictures',
     downloadPrompt: 'default',
     includeSubreddit: false,
     jpegQuality: 0.95,
   };
 
+  const saveLocationEl = document.getElementById('saveLocation');
   const downloadPromptEl = document.getElementById('downloadPrompt');
   const includeSubredditEl = document.getElementById('includeSubreddit');
   const jpegQualityEl = document.getElementById('jpegQuality');
   const lastResultBox = document.getElementById('lastResultBox');
+  const nativeHostRow = document.getElementById('nativeHostRow');
 
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -47,7 +51,8 @@
 
     const nameEl = document.createElement('div');
     nameEl.className = 'status-filename';
-    nameEl.textContent = result.filename || 'image.jpg';
+    const dirPrefix = result.displayDir ? `${result.displayDir}/` : '';
+    nameEl.textContent = `${dirPrefix}${result.filename || 'image.jpg'}`;
 
     const metaEl = document.createElement('div');
     metaEl.className = 'status-meta';
@@ -80,26 +85,55 @@
     lastResultBox.appendChild(metaEl);
   }
 
+  function checkNativeHostStatus() {
+    chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action: 'ping' }, (resp) => {
+      const err = chrome.runtime.lastError;
+      nativeHostRow.innerHTML = '';
+      if (!err && resp && resp.ok) {
+        const label = document.createElement('span');
+        label.textContent = resp.picturesDisplayDir || '~/Pictures';
+        const pill = document.createElement('span');
+        pill.className = 'pill pill-green';
+        pill.textContent = 'DIRECT SAVE ACTIVE';
+        nativeHostRow.appendChild(label);
+        nativeHostRow.appendChild(pill);
+      } else {
+        const label = document.createElement('span');
+        label.className = 'status-empty';
+        label.textContent = 'Run ./install-native-host.sh for ~/Pictures';
+        const pill = document.createElement('span');
+        pill.className = 'pill pill-muted';
+        pill.textContent = 'DOWNLOADS FALLBACK';
+        nativeHostRow.appendChild(label);
+        nativeHostRow.appendChild(pill);
+      }
+    });
+  }
+
   async function loadInitialState() {
     const data = await chrome.storage.local.get({
       ...DEFAULT_SETTINGS,
       lastResult: null,
     });
 
+    saveLocationEl.value = data.saveLocation || 'pictures';
     downloadPromptEl.value = data.downloadPrompt || 'default';
     includeSubredditEl.checked = Boolean(data.includeSubreddit);
     jpegQualityEl.value = String(Number(data.jpegQuality) || 0.95);
     renderLastResult(data.lastResult);
+    checkNativeHostStatus();
   }
 
   function saveSettings() {
     chrome.storage.local.set({
+      saveLocation: saveLocationEl.value,
       downloadPrompt: downloadPromptEl.value,
       includeSubreddit: includeSubredditEl.checked,
       jpegQuality: Number(jpegQualityEl.value) || 0.95,
     });
   }
 
+  saveLocationEl.addEventListener('change', saveSettings);
   downloadPromptEl.addEventListener('change', saveSettings);
   includeSubredditEl.addEventListener('change', saveSettings);
   jpegQualityEl.addEventListener('change', saveSettings);

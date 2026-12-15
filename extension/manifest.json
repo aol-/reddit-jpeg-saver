@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Reddit JPEG Saver",
-  "version": "1.0.0",
-  "description": "Right-click any image on Reddit (or the web) to download the original JPEG—never WebP—automatically named after the Reddit post title.",
+  "version": "1.1.0",
+  "description": "Right-click any image on Reddit (or the web) to download the original JPEG—never WebP—named after the Reddit post title directly into ~/Pictures.",
   "permissions": [
     "contextMenus",
     "downloads",
+    "nativeMessaging",
     "offscreen",
     "storage",
     "scripting"

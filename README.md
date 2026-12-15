@@ -1,25 +1,31 @@
 # Reddit JPEG Saver
 
-A lightweight Manifest V3 Google Chrome extension that adds a **"Save image as original JPEG"** right-click context menu option to download the original full-resolution JPEG—never WebP—and automatically names Reddit images after their post title.
+A lightweight Manifest V3 Google Chrome extension that adds a **"Save image as original JPEG"** right-click context menu option to download the original full-resolution JPEG—never WebP—automatically named after the Reddit post title and saved directly into `~/Pictures`.
 
 ## Features
-- **Right-click context menu (`Save image as original JPEG`)** on all images across Reddit and the wider web.
-- **Original JPEG recovery (zero WebP):**
-  - Unwraps `reddit.com/media?url=...` interstitials and rewrites `preview.redd.it` URLs (both `<id>.<ext>` and `<title-slug>-v0-<id>.<ext>`) to raw `i.redd.it` source candidates.
-  - Sends `Accept: image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5` with `cache: 'no-store'` to prevent CDN WebP negotiation and stale cached WebP responses.
-  - Inspects binary **magic bytes** (`FF D8 FF`, PNG, WebP `RIFF....WEBP`, GIF, AVIF) so HTML wrappers or 404 pages are rejected.
-  - Saves raw original JPEG bytes **untouched** with zero re-encoding; cleanly converts PNG/WebP/AVIF/GIF sources to `.jpg` via an MV3 offscreen `<canvas>` when the original upload itself was non-JPEG.
-- **Automatic Reddit post title naming:**
-  - Works across modern Shreddit (`<shreddit-post>` + Shadow DOM galleries/lightboxes), Old Reddit (`.thing`), legacy New Reddit, comment images, and `/media?url=...` pages (with same-origin `.json` title lookup via referrer permalink when needed).
-  - Sanitizes illegal characters, path separators (`/` and `\`), reserved filenames, and long UTF-8 titles cleanly to single-segment `.jpg` filenames.
-- **Popup status & settings:**
-  - Displays last saved filename, format status (`ORIGINAL JPEG — UNTOUCHED` vs `CONVERTED -> JPEG`), file size, and options for Save As dialog behavior, optional `[r_subreddit]` filename prefix, and fallback JPEG encoding quality.
+- **Direct `~/Pictures` Saving (`v1.1.0`):** Lightweight Chrome Native Messaging helper (`com.yuup.reddit_jpeg_saver`) atomically writes verified JPEG files straight into your XDG Pictures folder (`~/Pictures/<Reddit Post Title>.jpg`) without altering Chrome's global Downloads folder or colliding with other download extensions. Includes instant bottom-right on-page confirmation toasts and seamless fallback to Chrome Downloads.
+- **Defeats Extension Filename Overrides (`onDeterminingFilename`):** Registers its own `chrome.downloads.onDeterminingFilename` guard so sibling extensions (e.g., Imageye) cannot cause Chromium to revert saved filenames to raw Blob UUIDs when using Chrome Downloads fallback mode.
+- **Full-Resolution Original JPEG Recovery (Zero WebP):**
+  - Supports Reddit's `media.redd.it/v1/` CDN (`?v=M` master unscaled resolution) alongside `preview.redd.it` -> `i.redd.it` (including `-v0-` slugs) and `/media?url=...` unwrapping.
+  - Sends `Accept: image/jpeg,*/*;q=0.5` with `cache: 'no-store'` so `media.redd.it` and CDNs deliver native `image/jpeg` bytes directly instead of WebP or PNG transcodes.
+  - Inspects binary **magic bytes** (`FF D8 FF`, PNG, WebP `RIFF....WEBP`, GIF, AVIF), saving original JPEGs **bit-for-bit untouched** and converting genuinely non-JPEG uploads to `.jpg` via an MV3 offscreen `<canvas>`.
+- **Automatic Reddit Post Title Naming:**
+  - Resolves post titles across Shreddit `<shreddit-post>` cards, Shadow DOM galleries/lightboxes, Old Reddit `.thing`, legacy New Reddit, comment images, and `/media?url=...` pages (with same-origin `.json` referrer fallback).
+  - Sanitizes illegal characters, path separators (`/` and `\`), Windows reserved names, and multi-byte UTF-8 lengths cleanly into single-segment `.jpg` filenames.
 
 ## Install in Google Chrome (Developer Mode)
-1. Download and unzip `reddit-jpeg-saver-v1.0.0.zip` (or clone this repository).
+1. Download and unzip `reddit-jpeg-saver-v1.1.0.zip` (or clone this repository):
+   ```bash
+   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.1.0.zip
+   unzip reddit-jpeg-saver-v1.1.0.zip && cd reddit-jpeg-saver
+   ```
 2. Open Google Chrome and navigate to `chrome://extensions`.
-3. Enable **Developer mode** (top-right toggle).
-4. Click **Load unpacked** and select the `extension/` folder inside `reddit-jpeg-saver`.
+3. Enable **Developer mode** (top-right toggle), click **Load unpacked**, and select the `extension/` folder.
+4. *(Recommended for direct `~/Pictures` saving on Linux/macOS)* Run the native host installer once:
+   ```bash
+   ./install-native-host.sh
+   ```
+   It computes your unpacked extension ID automatically and registers `com.yuup.reddit_jpeg_saver` for Chrome, Chromium, and Brave.
 
 ## Run Unit Tests
 ```bash
@@ -27,7 +33,7 @@ deno run --allow-read tests/test_core.mjs
 ```
 
 ## Privacy
-100% local and private—no telemetry, analytics, or third-party servers. Network requests only fetch the image candidates you explicitly right-click (and optionally the Reddit post JSON for `/media?url=...` title lookup).
+100% local and private—no telemetry, analytics, or external servers. Network fetches only retrieve image candidates you explicitly right-click (and optionally the Reddit post JSON for `/media?url=...` title lookup). The local native host strictly validates JPEG magic bytes (`FF D8 FF`) before writing to `~/Pictures`.
 
 ## License
 GNU General Public License v3.0 or later (`LICENSE`).
