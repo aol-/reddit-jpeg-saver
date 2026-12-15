@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141923"/>
+      <stop offset="100%" stop-color="#090c12"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff5722"/>
+      <stop offset="100%" stop-color="#e63b00"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bgGrad)" stroke="#ff4500" stroke-width="6"/>
+  <!-- Download Arrow -->
+  <path d="M64 20 L64 62 M43 44 L64 65 L85 44" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- JPG Badge -->
+  <rect x="20" y="74" width="88" height="34" rx="9" fill="url(#accentGrad)"/>
+  <text x="64" y="99" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-weight="800" font-size="25" letter-spacing="1.5" fill="#ffffff">JPG</text>
+</svg>

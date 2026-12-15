@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Reddit JPEG Saver",
+  "version": "1.0.0",
+  "description": "Right-click any image on Reddit (or the web) to download the original JPEG—never WebP—automatically named after the Reddit post title.",
+  "permissions": [
+    "contextMenus",
+    "downloads",
+    "offscreen",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Reddit JPEG Saver",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.reddit.com/*",
+        "https://reddit.com/*",
+        "https://*.redd.it/*"
+      ],
+      "js": [
+        "core.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
