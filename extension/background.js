@@ -25,7 +25,9 @@ function ensureContextMenu() {
     chrome.contextMenus.create({
       id: MENU_ID,
       title: 'Save image as original JPEG',
-      contexts: ['image', 'page', 'link'],
+      // Chromium requires 'all' for <canvas> elements (e.g. Artsy OpenSeadragon DeepZoom),
+      // because media_type == kCanvas does not match 'image', 'page', or 'link'.
+      contexts: ['all'],
     });
   });
 }
@@ -293,26 +295,25 @@ async function fetchRedditJsonTitle(permalink) {
   }
 }
 
-async function getContextForClick(tab, info) {
-  const frameId = typeof info.frameId === 'number' ? info.frameId : 0;
-  const pageUrl = info.pageUrl || (tab && tab.url) || '';
+async function getContextForClick(tab, { srcUrl = '', frameId = 0, pageUrl = '', usePrimaryPageImage = false }) {
+  const effectivePageUrl = pageUrl || (tab && tab.url) || '';
   let isRedditPage = false;
   let isHttpPage = false;
   try {
-    const parsed = new URL(pageUrl);
+    const parsed = new URL(effectivePageUrl);
     isRedditPage = core.isRedditHost(parsed.hostname);
     isHttpPage = parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     isRedditPage = false;
   }
 
+  const msgPayload = usePrimaryPageImage
+    ? { type: 'GET_PRIMARY_PAGE_IMAGE' }
+    : { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl };
+
   if (tab && typeof tab.id === 'number' && tab.id >= 0) {
     try {
-      const ctx = await chrome.tabs.sendMessage(
-        tab.id,
-        { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl || '' },
-        { frameId }
-      );
+      const ctx = await chrome.tabs.sendMessage(tab.id, msgPayload, { frameId });
       if (ctx) return ctx;
     } catch {
       if (isHttpPage) {
@@ -321,11 +322,7 @@ async function getContextForClick(tab, info) {
             target: { tabId: tab.id, frameIds: [frameId] },
             files: ['core.js', 'content.js'],
           });
-          const ctx = await chrome.tabs.sendMessage(
-            tab.id,
-            { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl || '' },
-            { frameId }
-          );
+          const ctx = await chrome.tabs.sendMessage(tab.id, msgPayload, { frameId });
           if (ctx) return ctx;
         } catch {
           // Restricted or unloaded frame; fall back to tab metadata.
@@ -335,9 +332,9 @@ async function getContextForClick(tab, info) {
   }
 
   return {
-    srcUrl: info.srcUrl || '',
+    srcUrl,
     bestSrcsetUrl: '',
-    pageUrl,
+    pageUrl: effectivePageUrl,
     isRedditPage,
     preferTitle: false,
     title: isRedditPage ? core.cleanRedditTitle(tab?.title || '', 'document-title') : tab?.title || '',
@@ -348,27 +345,38 @@ async function getContextForClick(tab, info) {
   };
 }
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== MENU_ID) return;
-
+async function executeImageSave({
+  tab,
+  infoSrcUrl = '',
+  frameId = 0,
+  infoPageUrl = '',
+  usePrimaryPageImage = false,
+}) {
   setBadge('...', '#00b0ff');
   pendingOffscreenOps += 1;
   let preparedBlobUrl = '';
 
   try {
     const settings = await getSettings();
-    const ctx = await getContextForClick(tab, info);
-    const pageUrl = ctx.pageUrl || info.pageUrl || (tab && tab.url) || '';
-    const srcUrl = info.srcUrl || ctx.srcUrl || '';
+    const ctx = await getContextForClick(tab, {
+      srcUrl: infoSrcUrl,
+      frameId,
+      pageUrl: infoPageUrl,
+      usePrimaryPageImage,
+    });
+    const pageUrl = ctx.pageUrl || infoPageUrl || (tab && tab.url) || '';
+    const srcUrl = infoSrcUrl || ctx.srcUrl || '';
     const bestSrcsetUrl = ctx.bestSrcsetUrl || '';
     const domOriginalUrl = ctx.domOriginalUrl || '';
 
     if (!srcUrl && !bestSrcsetUrl && !domOriginalUrl) {
-      const errMsg = 'No image found at right-click position';
+      const errMsg = usePrimaryPageImage
+        ? 'No artwork or large image found on this page'
+        : 'No image found at right-click position';
       await saveLastResult({ ok: false, error: errMsg, sourceUrl: '' });
       await notifyTabToast(tab, { ok: false, error: errMsg });
       setBadge('!', '#ff1744', 3500);
-      return;
+      return { ok: false, error: errMsg };
     }
 
     let title = ctx.title || '';
@@ -457,7 +465,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         } else {
           setBadge('JPG', '#00c853', 3500);
         }
-        return;
+        return { ok: true, filename: finalName, displayDir };
       }
     }
 
@@ -518,6 +526,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     } catch {
       // Ignore search failure; onChanged or TTL fallback handles cleanup.
     }
+    return { ok: true, filename, displayDir: 'Downloads' };
   } catch (err) {
     if (preparedBlobUrl) {
       pendingFilenamesByBlobUrl.delete(preparedBlobUrl);
@@ -527,15 +536,47 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await saveLastResult({
       ok: false,
       error: errMsg,
-      sourceUrl: info.srcUrl || '',
+      sourceUrl: infoSrcUrl || '',
     });
     await notifyTabToast(tab, {
       ok: false,
       error: errMsg,
     });
     setBadge('!', '#ff1744', 4500);
+    return { ok: false, error: errMsg };
   } finally {
     pendingOffscreenOps = Math.max(0, pendingOffscreenOps - 1);
     await maybeCloseOffscreenDocument();
   }
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== MENU_ID) return;
+  void executeImageSave({
+    tab,
+    infoSrcUrl: info.srcUrl || '',
+    frameId: typeof info.frameId === 'number' ? info.frameId : 0,
+    infoPageUrl: info.pageUrl || '',
+    usePrimaryPageImage: false,
+  });
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.type !== 'SAVE_ACTIVE_TAB_IMAGE') return false;
+  chrome.tabs
+    .query({ active: true, currentWindow: true })
+    .then(([tab]) =>
+      executeImageSave({
+        tab,
+        infoSrcUrl: '',
+        frameId: 0,
+        infoPageUrl: tab?.url || '',
+        usePrimaryPageImage: true,
+      })
+    )
+    .then(sendResponse)
+    .catch((err) => {
+      sendResponse({ ok: false, error: err && err.message ? err.message : 'Save failed' });
+    });
+  return true;
 });

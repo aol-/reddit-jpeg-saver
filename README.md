@@ -3,9 +3,10 @@
 A lightweight Manifest V3 Google Chrome extension that adds a **"Save image as original JPEG"** right-click context menu option for Reddit, Artsy, and protected gallery/overlay image sites—recovering full master-resolution JPEGs (never WebP) and saving them cleanly into `~/Pictures`.
 
 ## Features
-- **Works on Protected, Overlay & Deep-Zoom Gallery Sites (`v1.2.0`):**
+- **Works on Protected, Overlay & Deep-Zoom `<canvas>` Gallery Sites (`v1.2.1`):**
+  - Registers `contexts: ['all']` so **Save image as original JPEG** appears even inside Chromium `<canvas>` right-click menus (such as Artsy OpenSeadragon DeepZoom and IIIF museum viewers), plus a 1-click **Save Page Artwork / Image as JPEG** button in the toolbar popup.
   - Unlocks native right-click on sites that call `e.preventDefault()` on artwork `<img>` elements (such as Artsy's `preventRightClick`), while preserving custom right-click menus on workspace apps (Google Docs/Drive, Figma, Canva, Notion, etc.).
-  - Geometric hit-testing at click coordinates finds images beneath transparent overlays, `pointer-events: none` images, stacked placeholders, CSS `background-image` containers, `<picture>`/`srcset` sources, and OpenSeadragon DeepZoom `<canvas>` viewers.
+  - Geometric hit-testing and `performance.getEntriesByType('resource')` inspection recover images beneath transparent overlays, `pointer-events: none` images, stacked placeholders, CSS `background-image` containers, `<picture>`/`srcset` sources, Artsy `dztiles`, and IIIF tile viewers.
   - Proactively injects into already-open tabs on extension install/reload so open artwork tabs work immediately without refreshing.
 - **Master-Resolution Original JPEG Recovery (Zero WebP):**
   - **Artsy (`artsy.net`):** Unwraps `d7hftxdivxxvm.cloudfront.net` resizing proxy URLs to raw `d32dm0rphc51dk.cloudfront.net/<id>/normalized.jpg` master JPEGs (with `larger.jpg` and `large.jpg` fallbacks) and names saved files `Artist - Title (Year).jpg`.
@@ -17,10 +18,10 @@ A lightweight Manifest V3 Google Chrome extension that adds a **"Save image as o
   - Registers its own `chrome.downloads.onDeterminingFilename` guard so sibling extensions (e.g., Imageye) cannot override filenames with raw Blob UUIDs in Chrome Downloads fallback mode.
 
 ## Install in Google Chrome (Developer Mode)
-1. Download and unzip `reddit-jpeg-saver-v1.2.0.zip` (or clone this repository):
+1. Download and unzip `reddit-jpeg-saver-v1.2.1.zip` (or clone this repository):
    ```bash
-   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.2.0.zip
-   unzip reddit-jpeg-saver-v1.2.0.zip && cd reddit-jpeg-saver
+   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.2.1.zip
+   unzip reddit-jpeg-saver-v1.2.1.zip && cd reddit-jpeg-saver
    ```
 2. Open Google Chrome and navigate to `chrome://extensions`.
 3. Enable **Developer mode** (top-right toggle), click **Load unpacked**, and select the `extension/` folder.

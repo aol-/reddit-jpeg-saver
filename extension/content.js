@@ -258,6 +258,85 @@
     return hits[0].img;
   }
 
+  function findDeepZoomTileUrlFromPerformance() {
+    if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+      return '';
+    }
+    try {
+      const entries = performance.getEntriesByType('resource');
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const name = entries[i] && entries[i].name;
+        if (!name || typeof name !== 'string') continue;
+        if (/d32dm0rphc51dk\.cloudfront\.net\/[^/]+\/dztiles\//i.test(name)) {
+          return name;
+        }
+        if (core.extractIiifMasterUrls(name).length > 0) {
+          return name;
+        }
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function findPrimaryPageVisual() {
+    const deepZoomTileUrl = findDeepZoomTileUrlFromPerformance();
+    const artsyLightboxImg = document.querySelector('[data-testid="artwork-lightbox-image"]');
+    if (artsyLightboxImg && (getImgSrc(artsyLightboxImg) || artsyLightboxImg.getAttribute('srcset'))) {
+      return { imgEl: artsyLightboxImg, deepZoomTileUrl, hasVisualTarget: true };
+    }
+
+    if (deepZoomTileUrl) {
+      return { imgEl: null, deepZoomTileUrl, fallbackUrl: deepZoomTileUrl, hasVisualTarget: true };
+    }
+
+    if (core.isRedditHost(window.location.hostname)) {
+      const post = document.querySelector('shreddit-post');
+      if (post) {
+        const postImgs = findImagesDeep(post).filter((im) => {
+          const r = im.getBoundingClientRect();
+          return r.width >= 150 && r.height >= 150 && isElementVisible(im);
+        });
+        if (postImgs.length > 0) {
+          postImgs.sort(
+            (a, b) =>
+              (b.naturalWidth || 0) * (b.naturalHeight || 0) -
+              (a.naturalWidth || 0) * (a.naturalHeight || 0)
+          );
+          return { imgEl: postImgs[0], deepZoomTileUrl: '', hasVisualTarget: true };
+        }
+      }
+    }
+
+    const allImgs = findImagesDeep(document).filter((im) => {
+      const src = getImgSrc(im) || im.getAttribute('srcset') || '';
+      if (!src) return false;
+      const r = im.getBoundingClientRect();
+      return r.width >= 200 && r.height >= 200 && isElementVisible(im);
+    });
+    if (allImgs.length > 0) {
+      allImgs.sort(
+        (a, b) =>
+          (b.naturalWidth || b.getBoundingClientRect().width) *
+            (b.naturalHeight || b.getBoundingClientRect().height) -
+          (a.naturalWidth || a.getBoundingClientRect().width) *
+            (a.naturalHeight || a.getBoundingClientRect().height)
+      );
+      return { imgEl: allImgs[0], deepZoomTileUrl: '', hasVisualTarget: true };
+    }
+
+    const ogImg = document
+      .querySelector('meta[property="og:image"]')
+      ?.getAttribute('content')
+      ?.trim();
+    if (ogImg) {
+      return { imgEl: null, deepZoomTileUrl: '', fallbackUrl: ogImg, hasVisualTarget: true };
+    }
+
+    return { imgEl: null, deepZoomTileUrl: '', fallbackUrl: '', hasVisualTarget: false };
+  }
+
   function findVisualTargetAtPoint(clientX, clientY, path) {
     let imgEl = null;
     let canvasEl = null;
@@ -307,12 +386,19 @@
       }
     }
 
-    // DeepZoom <canvas> / Lightbox / Modal fallback (e.g. Artsy OpenSeadragon modal)
+    // DeepZoom <canvas> / Lightbox / Modal fallback (e.g. Artsy OpenSeadragon modal, IIIF viewers)
     let fallbackUrl = '';
-    if (!imgEl && (canvasEl || inMediaViewer)) {
-      const artsyLightboxImg = document.querySelector('[data-testid="artwork-lightbox-image"]');
-      if (artsyLightboxImg && (getImgSrc(artsyLightboxImg) || artsyLightboxImg.getAttribute('srcset'))) {
-        imgEl = artsyLightboxImg;
+    let deepZoomTileUrl = '';
+    if (canvasEl || inMediaViewer) {
+      deepZoomTileUrl = findDeepZoomTileUrlFromPerformance();
+      if (!imgEl) {
+        const artsyLightboxImg = document.querySelector('[data-testid="artwork-lightbox-image"]');
+        if (
+          artsyLightboxImg &&
+          (getImgSrc(artsyLightboxImg) || artsyLightboxImg.getAttribute('srcset'))
+        ) {
+          imgEl = artsyLightboxImg;
+        }
       }
     }
 
@@ -373,12 +459,13 @@
       }
     }
 
-    const hasVisualTarget = Boolean(imgEl || bgUrl || fallbackUrl || canvasEl);
+    const hasVisualTarget = Boolean(imgEl || bgUrl || fallbackUrl || deepZoomTileUrl || canvasEl);
     return {
       imgEl,
       canvasEl,
       bgUrl,
       fallbackUrl,
+      deepZoomTileUrl,
       inMediaViewer,
       hasVisualTarget,
     };
@@ -593,6 +680,7 @@
     const bestSrcsetUrl = imgEl ? extractBestSrcsetUrl(imgEl) : '';
     const srcUrl =
       (imgEl ? getImgSrc(imgEl) : '') ||
+      (visual && visual.deepZoomTileUrl) ||
       (visual && visual.bgUrl) ||
       (visual && visual.fallbackUrl) ||
       fallbackSrcUrl ||
@@ -604,7 +692,7 @@
 
     let title = '';
     let subreddit = permalinkInfo ? permalinkInfo.subreddit : '';
-    let domOriginalUrl = '';
+    let domOriginalUrl = (visual && visual.deepZoomTileUrl) || '';
     let preferTitle = false;
 
     if (isReddit) {
@@ -902,6 +990,13 @@
       return false;
     }
 
+    if (msg.type === 'GET_PRIMARY_PAGE_IMAGE') {
+      const primary = findPrimaryPageVisual();
+      const ctx = extractContext(primary, [], '');
+      sendResponse(ctx);
+      return false;
+    }
+
     if (msg.type === 'GET_CONTEXT_FOR_IMAGE') {
       const reqSrc = msg.srcUrl || '';
       const now = Date.now();
@@ -915,11 +1010,14 @@
       }
 
       let matchedImg = reqSrc ? findImgBySrcUrl(reqSrc) : null;
+      const deepZoomTileUrl = !matchedImg ? findDeepZoomTileUrlFromPerformance() : '';
       if (!matchedImg && isArtsyHost(window.location.hostname)) {
         matchedImg = document.querySelector('[data-testid="artwork-lightbox-image"]');
       }
       const fresh = extractContext(
-        matchedImg ? { imgEl: matchedImg } : null,
+        matchedImg || deepZoomTileUrl
+          ? { imgEl: matchedImg, deepZoomTileUrl }
+          : null,
         [],
         reqSrc
       );

@@ -209,6 +209,30 @@
     .footer strong {
       color: var(--text);
     }
+
+    .btn-save {
+      width: 100%;
+      background: linear-gradient(135deg, #ff5722, #e63b00);
+      color: #ffffff;
+      border: none;
+      border-radius: 7px;
+      padding: 9px 12px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-bottom: 10px;
+      transition: filter 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn-save:hover {
+      filter: brightness(1.1);
+    }
+
+    .btn-save:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
   </style>
 </head>
 <body>
@@ -217,8 +241,10 @@
       <img src="icons/icon48.png" alt="">
       <span>Reddit JPEG Saver</span>
     </div>
-    <span class="ver">v1.2.0</span>
+    <span class="ver">v1.2.1</span>
   </div>
+
+  <button type="button" id="savePageBtn" class="btn-save">Save Page Artwork / Image as JPEG</button>
 
   <div class="panel">
     <div class="panel-title">Last Saved</div>

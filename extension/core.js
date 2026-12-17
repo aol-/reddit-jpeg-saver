@@ -247,6 +247,17 @@
       }
     }
 
+    const dzMatch = target.pathname.match(/^\/([^/]+)\/dztiles(?:\/|$)/i);
+    if (dzMatch) {
+      return {
+        isArtsy: true,
+        imageId: dzMatch[1],
+        version: 'dztiles',
+        ext: 'jpg',
+        innerUrl: '',
+      };
+    }
+
     const m = target.pathname.match(/^\/([^/]+)\/([^/]+)\.(jpe?g|png|webp)$/i);
     if (!m) return null;
 
@@ -257,6 +268,22 @@
       ext: m[3].toLowerCase(),
       innerUrl: target.toString(),
     };
+  }
+
+  /**
+   * Extract full-resolution IIIF Image API master URLs from IIIF tiles or info.json URLs.
+   * @param {string} rawUrl
+   * @returns {string[]}
+   */
+  function extractIiifMasterUrls(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return [];
+    const trimmed = rawUrl.trim().split('?')[0].split('#')[0];
+    const m = trimmed.match(
+      /^(https?:\/\/.+\/[^/]+)\/(?:info\.json|(?:full|square|pct:[^/]+|\d+,\d+,\d+,\d+)\/(?:max|full|\^?!?\d*,\d*|pct:[^/]+)\/!?\d+(?:\.\d+)?\/(?:default|color|gray|bitonal)\.(?:jpe?g|png|webp))$/i
+    );
+    if (!m) return [];
+    const base = m[1];
+    return [`${base}/full/max/0/default.jpg`, `${base}/full/full/0/default.jpg`];
   }
 
   /**
@@ -379,6 +406,19 @@
       pushCandidate(artsyInfo.innerUrl);
       pushCandidate(bestSrcsetUrl);
       pushCandidate(domOriginalUrl);
+      pushCandidate(srcUrl);
+      return candidates;
+    }
+
+    const iiifMasters =
+      extractIiifMasterUrls(domOriginalUrl).length > 0
+        ? extractIiifMasterUrls(domOriginalUrl)
+        : extractIiifMasterUrls(srcUrl);
+    if (iiifMasters.length > 0) {
+      for (const masterUrl of iiifMasters) {
+        pushCandidate(masterUrl);
+      }
+      pushCandidate(bestSrcsetUrl);
       pushCandidate(srcUrl);
       return candidates;
     }
@@ -893,6 +933,7 @@
     extractRedditMediaInfo,
     pickBestSrcsetUrl,
     extractArtsyImageInfo,
+    extractIiifMasterUrls,
     unwrapImageProxyUrl,
     cleanArtsyTitle,
     buildCandidateUrls,

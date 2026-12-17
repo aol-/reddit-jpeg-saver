@@ -17,6 +17,7 @@
   const jpegQualityEl = document.getElementById('jpegQuality');
   const lastResultBox = document.getElementById('lastResultBox');
   const nativeHostRow = document.getElementById('nativeHostRow');
+  const savePageBtn = document.getElementById('savePageBtn');
 
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -142,6 +143,19 @@
   includeSubredditEl.addEventListener('change', saveSettings);
   unlockRightClickEl.addEventListener('change', saveSettings);
   jpegQualityEl.addEventListener('change', saveSettings);
+
+  if (savePageBtn) {
+    savePageBtn.addEventListener('click', () => {
+      savePageBtn.disabled = true;
+      savePageBtn.textContent = 'Saving original JPEG...';
+      chrome.runtime.sendMessage({ type: 'SAVE_ACTIVE_TAB_IMAGE' }, (resp) => {
+        void chrome.runtime.lastError;
+        savePageBtn.disabled = false;
+        savePageBtn.textContent =
+          resp && resp.ok ? 'Saved! Save Page Artwork / Image Again' : 'Save Page Artwork / Image as JPEG';
+      });
+    });
+  }
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.lastResult) {

@@ -485,6 +485,31 @@ function assertArrayEqual(actual, expected, message) {
     'Names Artsy artwork using Artist - Title (Year).jpg'
   );
 
+  // Artsy DeepZoom dztiles tile -> normalized.jpg
+  const dzTile =
+    'https://d32dm0rphc51dk.cloudfront.net/ujkaAywK8SwQUD4WAg2Lrg/dztiles/11/1_2.jpg';
+  const dzCands = core.buildCandidateUrls({ srcUrl: dzTile });
+  assertEqual(
+    dzCands[0],
+    'https://d32dm0rphc51dk.cloudfront.net/ujkaAywK8SwQUD4WAg2Lrg/normalized.jpg',
+    'Upgrades Artsy DeepZoom dztiles URL to master normalized.jpg'
+  );
+
+  // IIIF Image API tile & info.json -> /full/max/0/default.jpg & /full/full/0/default.jpg
+  const iiifTile =
+    'https://iiif.museum.org/iiif/2/abc123/0,0,512,512/512,/0/default.jpg';
+  const iiifCands = core.buildCandidateUrls({ srcUrl: iiifTile });
+  assertEqual(
+    iiifCands[0],
+    'https://iiif.museum.org/iiif/2/abc123/full/max/0/default.jpg',
+    'Upgrades IIIF tile URL to /full/max/0/default.jpg first'
+  );
+  assertEqual(
+    iiifCands[1],
+    'https://iiif.museum.org/iiif/2/abc123/full/full/0/default.jpg',
+    'Includes IIIF v2 /full/full/0/default.jpg fallback'
+  );
+
   // data:image/ accepted, javascript: rejected
   const dataImg = 'data:image/jpeg;base64,/9j/4AAQ';
   assertArrayEqual(
