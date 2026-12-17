@@ -6,12 +6,14 @@
     saveLocation: 'pictures',
     downloadPrompt: 'default',
     includeSubreddit: false,
+    unlockRightClick: true,
     jpegQuality: 0.95,
   };
 
   const saveLocationEl = document.getElementById('saveLocation');
   const downloadPromptEl = document.getElementById('downloadPrompt');
   const includeSubredditEl = document.getElementById('includeSubreddit');
+  const unlockRightClickEl = document.getElementById('unlockRightClick');
   const jpegQualityEl = document.getElementById('jpegQuality');
   const lastResultBox = document.getElementById('lastResultBox');
   const nativeHostRow = document.getElementById('nativeHostRow');
@@ -119,6 +121,7 @@
     saveLocationEl.value = data.saveLocation || 'pictures';
     downloadPromptEl.value = data.downloadPrompt || 'default';
     includeSubredditEl.checked = Boolean(data.includeSubreddit);
+    unlockRightClickEl.checked = data.unlockRightClick !== false;
     jpegQualityEl.value = String(Number(data.jpegQuality) || 0.95);
     renderLastResult(data.lastResult);
     checkNativeHostStatus();
@@ -129,6 +132,7 @@
       saveLocation: saveLocationEl.value,
       downloadPrompt: downloadPromptEl.value,
       includeSubreddit: includeSubredditEl.checked,
+      unlockRightClick: unlockRightClickEl.checked,
       jpegQuality: Number(jpegQualityEl.value) || 0.95,
     });
   }
@@ -136,6 +140,7 @@
   saveLocationEl.addEventListener('change', saveSettings);
   downloadPromptEl.addEventListener('change', saveSettings);
   includeSubredditEl.addEventListener('change', saveSettings);
+  unlockRightClickEl.addEventListener('change', saveSettings);
   jpegQualityEl.addEventListener('change', saveSettings);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {

@@ -153,11 +153,182 @@
   }
 
   /**
+   * Parse an HTML srcset attribute (preserving commas inside proxy URLs)
+   * and return the highest-resolution candidate URL.
+   * @param {string} srcset
+   * @param {string} baseUrl
+   * @returns {string}
+   */
+  function pickBestSrcsetUrl(srcset, baseUrl = '') {
+    if (!srcset || typeof srcset !== 'string') return '';
+    const input = srcset.trim();
+    if (!input) return '';
+
+    const entries = [];
+    let i = 0;
+    const len = input.length;
+
+    while (i < len) {
+      while (i < len && /[\s,]/.test(input[i])) i++;
+      if (i >= len) break;
+
+      const urlStart = i;
+      while (i < len && !/\s/.test(input[i])) i++;
+      let rawUrl = input.slice(urlStart, i);
+
+      let score = 1000;
+      if (rawUrl.endsWith(',')) {
+        rawUrl = rawUrl.replace(/,+$/, '');
+      } else {
+        while (i < len && /\s/.test(input[i])) i++;
+        const descStart = i;
+        while (i < len && input[i] !== ',') i++;
+        const desc = input.slice(descStart, i).trim();
+        if (i < len && input[i] === ',') i++;
+        const m = desc.match(/^(\d+(?:\.\d+)?)([wx])$/i);
+        if (m) {
+          const val = parseFloat(m[1]);
+          if (Number.isFinite(val) && val > 0) {
+            score = m[2].toLowerCase() === 'w' ? val : val * 1000;
+          }
+        }
+      }
+
+      if (!rawUrl) continue;
+      let resolved = rawUrl;
+      if (baseUrl) {
+        try {
+          resolved = new URL(rawUrl, baseUrl).toString();
+        } catch {
+          resolved = rawUrl;
+        }
+      }
+      entries.push({ url: resolved, score });
+    }
+
+    if (entries.length === 0) return '';
+    entries.sort((a, b) => b.score - a.score);
+    return entries[0].url;
+  }
+
+  /**
+   * Extract Artsy CloudFront master image metadata from direct or Gemini-proxied URLs.
+   * @param {string} rawUrl
+   */
+  function extractArtsyImageInfo(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return null;
+    }
+
+    let target = parsed;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'd32dm0rphc51dk.cloudfront.net') {
+      const candidateParam = parsed.searchParams.get('src') || parsed.searchParams.get('url');
+      if (
+        candidateParam &&
+        (host.endsWith('.cloudfront.net') || host === 'artsy.net' || host.endsWith('.artsy.net'))
+      ) {
+        try {
+          const inner = new URL(candidateParam);
+          if (inner.hostname.toLowerCase() === 'd32dm0rphc51dk.cloudfront.net') {
+            target = inner;
+          } else {
+            return null;
+          }
+        } catch {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    }
+
+    const m = target.pathname.match(/^\/([^/]+)\/([^/]+)\.(jpe?g|png|webp)$/i);
+    if (!m) return null;
+
+    return {
+      isArtsy: true,
+      imageId: m[1],
+      version: m[2],
+      ext: m[3].toLowerCase(),
+      innerUrl: target.toString(),
+    };
+  }
+
+  /**
+   * Unwrap common CDN resizing proxies (Next.js `/_next/image` and Cloudflare `/cdn-cgi/image/`).
+   * @param {string} rawUrl
+   * @param {string} pageUrl
+   * @returns {string}
+   */
+  function unwrapImageProxyUrl(rawUrl, pageUrl = '') {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    let parsed;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return '';
+    }
+
+    if (parsed.pathname === '/_next/image') {
+      const inner = parsed.searchParams.get('url');
+      if (inner) {
+        try {
+          const resolved = new URL(inner, pageUrl || parsed.origin);
+          if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+            return resolved.toString();
+          }
+        } catch {
+          return '';
+        }
+      }
+    }
+
+    const cfMatch = parsed.pathname.match(/^\/cdn-cgi\/image\/[^/]+\/(.+)$/);
+    if (cfMatch) {
+      const tail = cfMatch[1];
+      if (/^https?:\/\//i.test(tail)) {
+        try {
+          return new URL(tail).toString();
+        } catch {
+          return '';
+        }
+      }
+      try {
+        return new URL('/' + tail.replace(/^\/+/, ''), parsed.origin).toString();
+      } catch {
+        return '';
+      }
+    }
+
+    return '';
+  }
+
+  /**
+   * Clean Artsy page/meta title strings into concise `Artist - Title (Year)` text.
+   * @param {string} rawTitle
+   * @returns {string}
+   */
+  function cleanArtsyTitle(rawTitle) {
+    if (!rawTitle || typeof rawTitle !== 'string') return '';
+    let t = decodeHtmlEntities(rawTitle).replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    t = t.replace(/\s*\|\s*Available for Sale\s*\|\s*Artsy\s*$/i, '');
+    t = t.replace(/\s*\|\s*Artsy\s*$/i, '');
+    t = t.replace(/\s*[-–—]\s*Artsy\s*$/i, '');
+    t = t.replace(/\s*\|\s*/g, ' - ').trim();
+    return t;
+  }
+
+  /**
    * Build ordered candidate URLs to recover the original non-WebP image.
-   * @param {{ srcUrl: string, pageUrl?: string, domOriginalUrl?: string }} opts
+   * @param {{ srcUrl: string, pageUrl?: string, domOriginalUrl?: string, bestSrcsetUrl?: string }} opts
    * @returns {string[]}
    */
-  function buildCandidateUrls({ srcUrl, pageUrl = '', domOriginalUrl = '' }) {
+  function buildCandidateUrls({ srcUrl = '', pageUrl = '', domOriginalUrl = '', bestSrcsetUrl = '' }) {
     const candidates = [];
     const seen = new Set();
 
@@ -165,6 +336,11 @@
       if (!url || typeof url !== 'string') return;
       const trimmed = url.trim();
       if (!trimmed || seen.has(trimmed)) return;
+      if (trimmed.startsWith('data:image/')) {
+        seen.add(trimmed);
+        candidates.push(trimmed);
+        return;
+      }
       try {
         const parsed = new URL(trimmed);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
@@ -189,6 +365,22 @@
       } else {
         pushCandidate(`https://i.redd.it/${id}.${extLower}`);
       }
+    }
+
+    const artsyInfo =
+      extractArtsyImageInfo(srcUrl) ||
+      extractArtsyImageInfo(bestSrcsetUrl) ||
+      extractArtsyImageInfo(domOriginalUrl);
+
+    if (artsyInfo && artsyInfo.isArtsy) {
+      pushCandidate(`https://d32dm0rphc51dk.cloudfront.net/${artsyInfo.imageId}/normalized.jpg`);
+      pushCandidate(`https://d32dm0rphc51dk.cloudfront.net/${artsyInfo.imageId}/larger.jpg`);
+      pushCandidate(`https://d32dm0rphc51dk.cloudfront.net/${artsyInfo.imageId}/large.jpg`);
+      pushCandidate(artsyInfo.innerUrl);
+      pushCandidate(bestSrcsetUrl);
+      pushCandidate(domOriginalUrl);
+      pushCandidate(srcUrl);
+      return candidates;
     }
 
     const srcInfo = extractRedditMediaInfo(srcUrl);
@@ -254,9 +446,16 @@
     } else if (srcInfo.isExternalPreview) {
       pushCandidate(srcUrl);
     } else {
+      const unwrappedBest = unwrapImageProxyUrl(bestSrcsetUrl, pageUrl);
+      const unwrappedSrc = unwrapImageProxyUrl(srcInfo.cleanUrl || srcUrl, pageUrl);
+      if (unwrappedBest) pushCandidate(unwrappedBest);
+      if (unwrappedSrc) pushCandidate(unwrappedSrc);
+      if (domOriginalUrl) pushCandidate(domOriginalUrl);
+
+      const primaryForUpgrade = bestSrcsetUrl || srcInfo.cleanUrl || srcUrl;
       let parsedSrc = null;
       try {
-        parsedSrc = new URL(srcInfo.cleanUrl || srcUrl);
+        parsedSrc = new URL(primaryForUpgrade);
       } catch {
         parsedSrc = null;
       }
@@ -275,9 +474,8 @@
         }
       }
 
-      if (srcInfo.cleanUrl) {
-        pushCandidate(srcInfo.cleanUrl);
-      }
+      if (bestSrcsetUrl) pushCandidate(bestSrcsetUrl);
+      if (srcInfo.cleanUrl) pushCandidate(srcInfo.cleanUrl);
       pushCandidate(srcUrl);
     }
 
@@ -569,6 +767,38 @@
     return `${name}${ext}`;
   }
 
+  const GENERIC_URL_STEMS = new Set([
+    'image',
+    'img',
+    'photo',
+    'picture',
+    'download',
+    'media',
+    'file',
+    'normalized',
+    'larger',
+    'large',
+    'medium',
+    'small',
+    'tall',
+    'square',
+    'original',
+    'orig',
+    'master',
+    'full',
+    'default',
+    'maxresdefault',
+    'hqdefault',
+    'unnamed',
+    'thumb',
+    'thumbnail',
+    'preview',
+    'main',
+  ]);
+
+  const OPAQUE_HASH_RE =
+    /^(?:[0-9a-f]{24,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
   /**
    * Extract a human-usable filename stem from a non-Reddit image URL.
    * @param {string} srcUrl
@@ -576,6 +806,7 @@
    */
   function extractUrlFilenameStem(srcUrl) {
     if (!srcUrl || typeof srcUrl !== 'string') return '';
+    if (srcUrl.startsWith('data:')) return '';
     try {
       const parsed = new URL(srcUrl);
       const segments = parsed.pathname.split('/').filter(Boolean);
@@ -588,7 +819,7 @@
       }
       last = last.replace(/\.[a-zA-Z0-9]{2,5}$/, '').trim();
       const lower = last.toLowerCase();
-      if (!last || lower === 'image' || lower === 'download' || lower === 'media' || lower === 'file') {
+      if (!last || GENERIC_URL_STEMS.has(lower) || OPAQUE_HASH_RE.test(last)) {
         return '';
       }
       return last;
@@ -599,7 +830,7 @@
 
   /**
    * Build the final sanitized `.jpg` filename for Chrome downloads.
-   * @param {{ title?: string, subreddit?: string, includeSubreddit?: boolean, srcUrl?: string, pageUrl?: string, isRedditPage?: boolean }} opts
+   * @param {{ title?: string, subreddit?: string, includeSubreddit?: boolean, srcUrl?: string, pageUrl?: string, isRedditPage?: boolean, preferTitle?: boolean }} opts
    * @returns {string}
    */
   function buildDownloadFilename({
@@ -609,6 +840,7 @@
     srcUrl = '',
     pageUrl = '',
     isRedditPage = false,
+    preferTitle = false,
   }) {
     const cleanedTitle = cleanRedditTitle(title, 'post');
     const srcInfo = extractRedditMediaInfo(srcUrl);
@@ -642,6 +874,8 @@
           baseName = `[r_${cleanSub}] ${baseName}`;
         }
       }
+    } else if (preferTitle) {
+      baseName = cleanedTitle || extractUrlFilenameStem(srcUrl) || 'image';
     } else {
       baseName = extractUrlFilenameStem(srcUrl) || cleanedTitle || 'image';
     }
@@ -657,6 +891,10 @@
     isRedditHost,
     unwrapRedditMediaUrl,
     extractRedditMediaInfo,
+    pickBestSrcsetUrl,
+    extractArtsyImageInfo,
+    unwrapImageProxyUrl,
+    cleanArtsyTitle,
     buildCandidateUrls,
     detectImageFormat,
     mimeForFormat,

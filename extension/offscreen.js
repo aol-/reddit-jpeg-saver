@@ -46,6 +46,19 @@
   }
 
   async function fetchImageBytes(url, { useNoReferrer = true } = {}) {
+    if (typeof url === 'string' && url.startsWith('data:image/')) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const format = core.detectImageFormat(bytes);
+        if (format === 'unknown') return { ok: false, error: 'Unrecognized data URI image' };
+        return { ok: true, bytes, format, finalUrl: 'data:image' };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Data URI fetch failed' };
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {

@@ -8,6 +8,7 @@ const DEFAULT_SETTINGS = {
   saveLocation: 'pictures',
   downloadPrompt: 'default',
   includeSubreddit: false,
+  unlockRightClick: true,
   jpegQuality: 0.95,
 };
 
@@ -24,12 +25,34 @@ function ensureContextMenu() {
     chrome.contextMenus.create({
       id: MENU_ID,
       title: 'Save image as original JPEG',
-      contexts: ['image'],
+      contexts: ['image', 'page', 'link'],
     });
   });
 }
 
-chrome.runtime.onInstalled.addListener(ensureContextMenu);
+async function injectIntoExistingTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['https://*/*', 'http://*/*'] });
+    await Promise.all(
+      tabs.map((tab) => {
+        if (!tab || typeof tab.id !== 'number' || tab.id < 0) return Promise.resolve();
+        return chrome.scripting
+          .executeScript({
+            target: { tabId: tab.id, allFrames: true },
+            files: ['core.js', 'content.js'],
+          })
+          .catch(() => {});
+      })
+    );
+  } catch {
+    // Ignore restricted tab query errors.
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureContextMenu();
+  void injectIntoExistingTabs();
+});
 chrome.runtime.onStartup.addListener(ensureContextMenu);
 
 // Defend our download filename against other extensions (e.g. Imageye) that listen
@@ -74,6 +97,7 @@ async function getSettings() {
     saveLocation: stored.saveLocation || 'pictures',
     downloadPrompt: stored.downloadPrompt || 'default',
     includeSubreddit: Boolean(stored.includeSubreddit),
+    unlockRightClick: stored.unlockRightClick !== false,
     jpegQuality: Number(stored.jpegQuality) || 0.95,
   };
 }
@@ -95,7 +119,7 @@ async function notifyTabToast(tab, payload) {
       ...payload,
     });
   } catch {
-    // Non-Reddit or restricted tab without content script; toolbar badge still shows status.
+    // Restricted tab without content script; toolbar badge still shows status.
   }
 }
 
@@ -273,8 +297,11 @@ async function getContextForClick(tab, info) {
   const frameId = typeof info.frameId === 'number' ? info.frameId : 0;
   const pageUrl = info.pageUrl || (tab && tab.url) || '';
   let isRedditPage = false;
+  let isHttpPage = false;
   try {
-    isRedditPage = core.isRedditHost(new URL(pageUrl).hostname);
+    const parsed = new URL(pageUrl);
+    isRedditPage = core.isRedditHost(parsed.hostname);
+    isHttpPage = parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     isRedditPage = false;
   }
@@ -283,12 +310,12 @@ async function getContextForClick(tab, info) {
     try {
       const ctx = await chrome.tabs.sendMessage(
         tab.id,
-        { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl },
+        { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl || '' },
         { frameId }
       );
       if (ctx) return ctx;
     } catch {
-      if (isRedditPage) {
+      if (isHttpPage) {
         try {
           await chrome.scripting.executeScript({
             target: { tabId: tab.id, frameIds: [frameId] },
@@ -296,7 +323,7 @@ async function getContextForClick(tab, info) {
           });
           const ctx = await chrome.tabs.sendMessage(
             tab.id,
-            { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl },
+            { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl: info.srcUrl || '' },
             { frameId }
           );
           if (ctx) return ctx;
@@ -309,9 +336,11 @@ async function getContextForClick(tab, info) {
 
   return {
     srcUrl: info.srcUrl || '',
+    bestSrcsetUrl: '',
     pageUrl,
     isRedditPage,
-    title: isRedditPage ? core.cleanRedditTitle(tab?.title || '', 'document-title') : '',
+    preferTitle: false,
+    title: isRedditPage ? core.cleanRedditTitle(tab?.title || '', 'document-title') : tab?.title || '',
     subreddit: '',
     domOriginalUrl: '',
     referrerPermalink: '',
@@ -320,7 +349,7 @@ async function getContextForClick(tab, info) {
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== MENU_ID || !info.srcUrl) return;
+  if (info.menuItemId !== MENU_ID) return;
 
   setBadge('...', '#00b0ff');
   pendingOffscreenOps += 1;
@@ -331,6 +360,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const ctx = await getContextForClick(tab, info);
     const pageUrl = ctx.pageUrl || info.pageUrl || (tab && tab.url) || '';
     const srcUrl = info.srcUrl || ctx.srcUrl || '';
+    const bestSrcsetUrl = ctx.bestSrcsetUrl || '';
+    const domOriginalUrl = ctx.domOriginalUrl || '';
+
+    if (!srcUrl && !bestSrcsetUrl && !domOriginalUrl) {
+      const errMsg = 'No image found at right-click position';
+      await saveLastResult({ ok: false, error: errMsg, sourceUrl: '' });
+      await notifyTabToast(tab, { ok: false, error: errMsg });
+      setBadge('!', '#ff1744', 3500);
+      return;
+    }
 
     let title = ctx.title || '';
     let subreddit = ctx.subreddit || '';
@@ -346,7 +385,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const candidates = core.buildCandidateUrls({
       srcUrl,
       pageUrl,
-      domOriginalUrl: ctx.domOriginalUrl || '',
+      domOriginalUrl,
+      bestSrcsetUrl,
     });
 
     await ensureOffscreenDocument();
@@ -367,9 +407,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       title,
       subreddit,
       includeSubreddit: settings.includeSubreddit,
-      srcUrl,
+      srcUrl: srcUrl || bestSrcsetUrl || domOriginalUrl,
       pageUrl: ctx.referrerUrl || pageUrl,
       isRedditPage: ctx.isRedditPage,
+      preferTitle: Boolean(ctx.preferTitle),
     });
 
     // Primary path: write directly into ~/Pictures via native messaging host.

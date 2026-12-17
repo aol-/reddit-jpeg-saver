@@ -385,6 +385,120 @@ function assertArrayEqual(actual, expected, message) {
   );
 }
 
+// 9. Artsy master CloudFront recovery, srcset parsing, proxy unwrapping & artwork naming
+{
+  const artsyProxy =
+    'https://d7hftxdivxxvm.cloudfront.net?height=800&quality=80&resize_to=fit&src=https%3A%2F%2Fd32dm0rphc51dk.cloudfront.net%2FujkaAywK8SwQUD4WAg2Lrg%2Flarge.jpg&width=800';
+  const artsyInfo = core.extractArtsyImageInfo(artsyProxy);
+  assert(artsyInfo !== null && artsyInfo.isArtsy, 'Detects Artsy Gemini proxy URL');
+  assertEqual(artsyInfo.imageId, 'ujkaAywK8SwQUD4WAg2Lrg', 'Extracts Artsy CloudFront imageId');
+
+  const artsyCands = core.buildCandidateUrls({ srcUrl: artsyProxy });
+  assertEqual(
+    artsyCands[0],
+    'https://d32dm0rphc51dk.cloudfront.net/ujkaAywK8SwQUD4WAg2Lrg/normalized.jpg',
+    'Upgrades Artsy proxy URL to master normalized.jpg first'
+  );
+  assertEqual(
+    artsyCands[1],
+    'https://d32dm0rphc51dk.cloudfront.net/ujkaAywK8SwQUD4WAg2Lrg/larger.jpg',
+    'Includes larger.jpg as Artsy second candidate'
+  );
+  assertEqual(
+    artsyCands[2],
+    'https://d32dm0rphc51dk.cloudfront.net/ujkaAywK8SwQUD4WAg2Lrg/large.jpg',
+    'Includes large.jpg as Artsy third candidate'
+  );
+  assertEqual(
+    artsyCands[artsyCands.length - 1],
+    artsyProxy,
+    'Keeps original Artsy proxy URL as fallback'
+  );
+
+  const artsyDirect = 'https://d32dm0rphc51dk.cloudfront.net/OS1wdHd6B9g_JMSH-iL5og/medium.jpg';
+  const artsyDirectCands = core.buildCandidateUrls({ srcUrl: artsyDirect });
+  assertEqual(
+    artsyDirectCands[0],
+    'https://d32dm0rphc51dk.cloudfront.net/OS1wdHd6B9g_JMSH-iL5og/normalized.jpg',
+    'Upgrades direct Artsy medium.jpg to normalized.jpg'
+  );
+
+  // srcset parsing including URLs with commas (Cloudflare /cdn-cgi/image/)
+  const commaSrcset =
+    '/cdn-cgi/image/width=800,quality=85,format=auto/https://cdn.gallery.org/work.jpg 800w, /cdn-cgi/image/width=2400,quality=90,format=auto/https://cdn.gallery.org/work.jpg 2400w';
+  assertEqual(
+    core.pickBestSrcsetUrl(commaSrcset, 'https://gallery.org/show'),
+    'https://gallery.org/cdn-cgi/image/width=2400,quality=90,format=auto/https://cdn.gallery.org/work.jpg',
+    'Parses srcset with commas inside Cloudflare proxy URLs and picks highest width'
+  );
+
+  const densitySrcset =
+    'https://example.com/a.jpg 1x, https://example.com/b.jpg 2x';
+  assertEqual(
+    core.pickBestSrcsetUrl(densitySrcset),
+    'https://example.com/b.jpg',
+    'Picks 2x density descriptor over 1x in srcset'
+  );
+
+  // Next.js /_next/image and Cloudflare /cdn-cgi/image unwrapping
+  const nextProxy =
+    'https://museum.example.com/_next/image?url=%2Fuploads%2Fpainting.jpg&w=1080&q=75';
+  const nextCands = core.buildCandidateUrls({
+    srcUrl: nextProxy,
+    pageUrl: 'https://museum.example.com/works/1',
+  });
+  assertEqual(
+    nextCands[0],
+    'https://museum.example.com/uploads/painting.jpg',
+    'Unwraps Next.js /_next/image proxy to original image URL'
+  );
+
+  const cfProxy =
+    'https://gallery.org/cdn-cgi/image/width=800,quality=80,format=webp/https://cdn.gallery.org/master.jpg';
+  const cfCands = core.buildCandidateUrls({ srcUrl: cfProxy });
+  assertEqual(
+    cfCands[0],
+    'https://cdn.gallery.org/master.jpg',
+    'Unwraps Cloudflare /cdn-cgi/image proxy to original source URL'
+  );
+
+  // Artsy title cleaning & generic CDN stem rejection
+  assertEqual(
+    core.cleanArtsyTitle('Alex Sher | Gasp (2024) | Available for Sale | Artsy'),
+    'Alex Sher - Gasp (2024)',
+    'Cleans Artsy document title into Artist - Title (Year)'
+  );
+  assertEqual(
+    core.extractUrlFilenameStem('https://d32dm0rphc51dk.cloudfront.net/abc/normalized.jpg'),
+    '',
+    'Treats generic CDN stem normalized.jpg as empty so artwork title is used'
+  );
+  assertEqual(
+    core.buildDownloadFilename({
+      title: 'Alex Sher - Gasp (2024)',
+      srcUrl: artsyProxy,
+      pageUrl: 'https://www.artsy.net/artwork/alex-sher-gasp',
+      isRedditPage: false,
+      preferTitle: true,
+    }),
+    'Alex Sher - Gasp (2024).jpg',
+    'Names Artsy artwork using Artist - Title (Year).jpg'
+  );
+
+  // data:image/ accepted, javascript: rejected
+  const dataImg = 'data:image/jpeg;base64,/9j/4AAQ';
+  assertArrayEqual(
+    core.buildCandidateUrls({ srcUrl: dataImg }),
+    [dataImg],
+    'Allows data:image/ candidate URLs for untainted canvas downloads'
+  );
+  assertArrayEqual(
+    core.buildCandidateUrls({ srcUrl: 'javascript:alert(1)' }),
+    [],
+    'Rejects javascript: URIs in buildCandidateUrls'
+  );
+}
+
 console.log(`Core tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   Deno.exit(1);
