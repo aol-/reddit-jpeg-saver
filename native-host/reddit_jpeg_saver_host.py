@@ -15,7 +15,7 @@ import struct
 import sys
 import tempfile
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 MAX_IMAGE_BYTES = 60 * 1024 * 1024
 USER_DIR_RE = re.compile(r'^\s*(XDG_[A-Z]+_DIR)\s*=\s*"([^"]+)"\s*$')
 

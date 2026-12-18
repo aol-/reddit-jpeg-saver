@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
 };
 
 let creatingOffscreenPromise = null;
+let menuSyncPromise = Promise.resolve();
 let pendingOffscreenOps = 0;
 let badgeTimer = null;
 const activeBlobDownloads = new Map();
@@ -20,16 +21,30 @@ const pendingFilenamesByBlobUrl = new Map();
 const pendingFilenamesById = new Map();
 
 function ensureContextMenu() {
-  chrome.contextMenus.removeAll(() => {
-    void chrome.runtime.lastError;
-    chrome.contextMenus.create({
-      id: MENU_ID,
-      title: 'Save image as original JPEG',
-      // Chromium requires 'all' for <canvas> elements (e.g. Artsy OpenSeadragon DeepZoom),
-      // because media_type == kCanvas does not match 'image', 'page', or 'link'.
-      contexts: ['all'],
-    });
-  });
+  menuSyncPromise = menuSyncPromise
+    .then(
+      () =>
+        new Promise((resolve) => {
+          chrome.contextMenus.removeAll(() => {
+            void chrome.runtime.lastError;
+            chrome.contextMenus.create(
+              {
+                id: MENU_ID,
+                title: 'Save image as original JPEG',
+                // Chromium requires 'all' for <canvas> elements (e.g. Artsy OpenSeadragon DeepZoom),
+                // because media_type == kCanvas does not match 'image', 'page', or 'link'.
+                contexts: ['all'],
+              },
+              () => {
+                void chrome.runtime.lastError;
+                resolve();
+              }
+            );
+          });
+        })
+    )
+    .catch(() => {});
+  return menuSyncPromise;
 }
 
 async function injectIntoExistingTabs() {
@@ -81,13 +96,13 @@ function setBadge(text, color, autoClearMs = 0) {
     clearTimeout(badgeTimer);
     badgeTimer = null;
   }
-  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeText({ text }).catch(() => {});
   if (color) {
-    chrome.action.setBadgeBackgroundColor({ color });
+    chrome.action.setBadgeBackgroundColor({ color }).catch(() => {});
   }
   if (autoClearMs > 0) {
     badgeTimer = setTimeout(() => {
-      chrome.action.setBadgeText({ text: '' });
+      chrome.action.setBadgeText({ text: '' }).catch(() => {});
       badgeTimer = null;
     }, autoClearMs);
   }

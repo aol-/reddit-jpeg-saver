@@ -18,10 +18,10 @@ A lightweight Manifest V3 Google Chrome extension that adds a **"Save image as o
   - Registers its own `chrome.downloads.onDeterminingFilename` guard so sibling extensions (e.g., Imageye) cannot override filenames with raw Blob UUIDs in Chrome Downloads fallback mode.
 
 ## Install in Google Chrome (Developer Mode)
-1. Download and unzip `reddit-jpeg-saver-v1.2.1.zip` (or clone this repository):
+1. Download and unzip `reddit-jpeg-saver-v1.2.2.zip` (or clone this repository):
    ```bash
-   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.2.1.zip
-   unzip reddit-jpeg-saver-v1.2.1.zip && cd reddit-jpeg-saver
+   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.2.2.zip
+   unzip reddit-jpeg-saver-v1.2.2.zip && cd reddit-jpeg-saver
    ```
 2. Open Google Chrome and navigate to `chrome://extensions`.
 3. Enable **Developer mode** (top-right toggle), click **Load unpacked**, and select the `extension/` folder.
