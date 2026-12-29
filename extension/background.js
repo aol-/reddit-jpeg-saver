@@ -30,7 +30,7 @@ function ensureContextMenu() {
             chrome.contextMenus.create(
               {
                 id: MENU_ID,
-                title: 'Save image as original JPEG',
+                title: 'Save original JPEG / video',
                 // Chromium requires 'all' for <canvas> elements (e.g. Artsy OpenSeadragon DeepZoom),
                 // because media_type == kCanvas does not match 'image', 'page', or 'link'.
                 contexts: ['all'],
@@ -130,13 +130,18 @@ async function saveLastResult(result) {
 
 async function notifyTabToast(tab, payload) {
   if (!tab || typeof tab.id !== 'number' || tab.id < 0) return;
+  const msg = {
+    type: 'SHOW_SAVE_TOAST',
+    ...payload,
+  };
   try {
-    await chrome.tabs.sendMessage(tab.id, {
-      type: 'SHOW_SAVE_TOAST',
-      ...payload,
-    });
+    await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 });
   } catch {
-    // Restricted tab without content script; toolbar badge still shows status.
+    try {
+      await chrome.tabs.sendMessage(tab.id, msg);
+    } catch {
+      // Restricted tab without content script; toolbar badge still shows status.
+    }
   }
 }
 
@@ -245,34 +250,25 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   await cleanupFinishedDownload(delta.id, blobUrl);
 });
 
-async function saveViaNativeHost({ filename, base64Data, directory }) {
+async function sendNativeHostRequest(payload) {
   return new Promise((resolve) => {
     try {
-      chrome.runtime.sendNativeMessage(
-        NATIVE_HOST_NAME,
-        {
-          action: 'save_jpeg',
-          directory,
-          filename,
-          base64Data,
-        },
-        (resp) => {
-          const err = chrome.runtime.lastError;
-          if (err) {
-            resolve({ ok: false, unavailable: true, error: err.message });
-            return;
-          }
-          if (!resp || !resp.ok) {
-            resolve({
-              ok: false,
-              unavailable: false,
-              error: resp?.error || 'Native host returned an error',
-            });
-            return;
-          }
-          resolve(resp);
+      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (resp) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          resolve({ ok: false, unavailable: true, error: err.message });
+          return;
         }
-      );
+        if (!resp || !resp.ok) {
+          resolve({
+            ok: false,
+            unavailable: false,
+            error: resp?.error || 'Native host returned an error',
+          });
+          return;
+        }
+        resolve(resp);
+      });
     } catch (err) {
       resolve({
         ok: false,
@@ -280,6 +276,34 @@ async function saveViaNativeHost({ filename, base64Data, directory }) {
         error: err && err.message ? err.message : 'Native messaging error',
       });
     }
+  });
+}
+
+async function saveViaNativeHost({ filename, base64Data, directory }) {
+  return sendNativeHostRequest({
+    action: 'save_jpeg',
+    directory,
+    filename,
+    base64Data,
+  });
+}
+
+async function saveVideoViaNativeHost({
+  filename,
+  directory,
+  directUrls = [],
+  vRedditId = '',
+  streamUrl = '',
+  pageUrl = '',
+}) {
+  return sendNativeHostRequest({
+    action: 'save_video',
+    directory,
+    filename,
+    directUrls,
+    vRedditId,
+    streamUrl,
+    pageUrl,
   });
 }
 
@@ -310,7 +334,19 @@ async function fetchRedditJsonTitle(permalink) {
   }
 }
 
-async function getContextForClick(tab, { srcUrl = '', frameId = 0, pageUrl = '', usePrimaryPageImage = false }) {
+async function getTopFrameMeta(tab) {
+  if (!tab || typeof tab.id !== 'number' || tab.id < 0) return null;
+  try {
+    return await chrome.tabs.sendMessage(tab.id, { type: 'GET_TOP_PAGE_META' }, { frameId: 0 });
+  } catch {
+    return null;
+  }
+}
+
+async function getContextForClick(
+  tab,
+  { srcUrl = '', frameId = 0, pageUrl = '', mode = 'auto', mediaType = '' }
+) {
   const effectivePageUrl = pageUrl || (tab && tab.url) || '';
   let isRedditPage = false;
   let isHttpPage = false;
@@ -322,9 +358,14 @@ async function getContextForClick(tab, { srcUrl = '', frameId = 0, pageUrl = '',
     isRedditPage = false;
   }
 
-  const msgPayload = usePrimaryPageImage
-    ? { type: 'GET_PRIMARY_PAGE_IMAGE' }
-    : { type: 'GET_CONTEXT_FOR_IMAGE', srcUrl };
+  let msgPayload;
+  if (mode === 'primary-image') {
+    msgPayload = { type: 'GET_PRIMARY_PAGE_IMAGE' };
+  } else if (mode === 'primary-video') {
+    msgPayload = { type: 'GET_PRIMARY_PAGE_VIDEO' };
+  } else {
+    msgPayload = { type: 'GET_CONTEXT_FOR_MEDIA', srcUrl, mediaType };
+  }
 
   if (tab && typeof tab.id === 'number' && tab.id >= 0) {
     try {
@@ -347,12 +388,16 @@ async function getContextForClick(tab, { srcUrl = '', frameId = 0, pageUrl = '',
   }
 
   return {
+    mediaType: mode === 'primary-video' ? 'video' : 'image',
+    videoDetails: null,
     srcUrl,
     bestSrcsetUrl: '',
     pageUrl: effectivePageUrl,
     isRedditPage,
-    preferTitle: false,
-    title: isRedditPage ? core.cleanRedditTitle(tab?.title || '', 'document-title') : tab?.title || '',
+    preferTitle: mode === 'primary-video',
+    title: isRedditPage
+      ? core.cleanRedditTitle(tab?.title || '', 'document-title')
+      : core.cleanGeneralPageTitle(tab?.title || '') || tab?.title || '',
     subreddit: '',
     domOriginalUrl: '',
     referrerPermalink: '',
@@ -366,6 +411,7 @@ async function executeImageSave({
   frameId = 0,
   infoPageUrl = '',
   usePrimaryPageImage = false,
+  prefetchedCtx = null,
 }) {
   setBadge('...', '#00b0ff');
   pendingOffscreenOps += 1;
@@ -373,12 +419,14 @@ async function executeImageSave({
 
   try {
     const settings = await getSettings();
-    const ctx = await getContextForClick(tab, {
-      srcUrl: infoSrcUrl,
-      frameId,
-      pageUrl: infoPageUrl,
-      usePrimaryPageImage,
-    });
+    const ctx =
+      prefetchedCtx ||
+      (await getContextForClick(tab, {
+        srcUrl: infoSrcUrl,
+        frameId,
+        pageUrl: infoPageUrl,
+        mode: usePrimaryPageImage ? 'primary-image' : 'auto',
+      }));
     const pageUrl = ctx.pageUrl || infoPageUrl || (tab && tab.url) || '';
     const srcUrl = infoSrcUrl || ctx.srcUrl || '';
     const bestSrcsetUrl = ctx.bestSrcsetUrl || '';
@@ -565,33 +613,314 @@ async function executeImageSave({
   }
 }
 
+async function executeVideoSave({
+  tab,
+  infoSrcUrl = '',
+  infoLinkUrl = '',
+  infoPageUrl = '',
+  frameUrl = '',
+  frameId = 0,
+  usePrimaryPageVideo = false,
+  prefetchedCtx = null,
+}) {
+  setBadge('VID', '#00b0ff');
+
+  try {
+    const settings = await getSettings();
+    const ctx =
+      prefetchedCtx ||
+      (await getContextForClick(tab, {
+        srcUrl: infoSrcUrl,
+        frameId,
+        pageUrl: infoPageUrl || (tab && tab.url) || '',
+        mode: usePrimaryPageVideo ? 'primary-video' : 'auto',
+        mediaType: 'video',
+      }));
+
+    let title = ctx.title || '';
+    let subreddit = ctx.subreddit || '';
+    let isRedditPage = Boolean(ctx.isRedditPage);
+    let pageUrl = (ctx.videoDetails && ctx.videoDetails.postPageUrl) || ctx.pageUrl || infoPageUrl || (tab && tab.url) || '';
+
+    // When right-clicking inside an embedded video iframe (Vimeo/YouTube/Redgifs),
+    // grab the parent page's clean title (e.g. Artsy artwork or Reddit post title).
+    if (frameId !== 0) {
+      const topMeta = await getTopFrameMeta(tab);
+      if (topMeta) {
+        if (topMeta.title) title = topMeta.title;
+        if (topMeta.isRedditPage) isRedditPage = true;
+        if (!pageUrl && topMeta.pageUrl) pageUrl = topMeta.pageUrl;
+      } else if (!title && tab?.title) {
+        title = core.cleanGeneralPageTitle(tab.title) || tab.title;
+      }
+    }
+
+    const vDetails = ctx.videoDetails || {};
+    const videoCands = core.extractVideoCandidates({
+      videoSrc: infoSrcUrl || vDetails.videoSrc || '',
+      sourceUrls: vDetails.sourceUrls || [],
+      packagedMediaJson: vDetails.packagedMediaJson || '',
+      playerSrc: vDetails.playerSrc || '',
+      postContentUrl: vDetails.postContentUrl || '',
+      embedUrl: vDetails.embedUrl || (frameId !== 0 ? frameUrl : ''),
+      linkUrl: infoLinkUrl || '',
+      pageUrl,
+    });
+
+    const isHttpFallbackPage = /^https?:\/\//i.test(videoCands.targetPageUrl || pageUrl);
+    if (!videoCands.hasVideoSource && !(usePrimaryPageVideo && isHttpFallbackPage)) {
+      const errMsg = usePrimaryPageVideo
+        ? 'No short video found on this page'
+        : 'No short video found at right-click position';
+      await saveLastResult({ ok: false, mediaKind: 'video', error: errMsg, sourceUrl: '' });
+      await notifyTabToast(tab, { ok: false, error: errMsg });
+      setBadge('!', '#ff1744', 3500);
+      return { ok: false, error: errMsg };
+    }
+
+    const permalinkForLookup =
+      ctx.referrerPermalink || core.parseRedditPermalink(pageUrl)?.permalink || '';
+    if (!title && permalinkForLookup) {
+      const jsonInfo = await fetchRedditJsonTitle(permalinkForLookup);
+      if (jsonInfo) {
+        title = jsonInfo.title || title;
+        subreddit = jsonInfo.subreddit || subreddit;
+      }
+    }
+
+    const filename = core.buildDownloadFilename({
+      title,
+      subreddit,
+      includeSubreddit: settings.includeSubreddit,
+      srcUrl: videoCands.directUrls[0] || infoSrcUrl || vDetails.videoSrc || '',
+      pageUrl: ctx.referrerUrl || pageUrl,
+      isRedditPage,
+      preferTitle: true,
+      extension: '.mp4',
+      mediaKind: 'video',
+    });
+
+    const targetDir = settings.saveLocation === 'downloads' ? 'downloads' : 'videos';
+    await notifyTabToast(tab, {
+      pending: true,
+      message: `${targetDir === 'videos' ? '~/Videos' : '~/Downloads'}/${filename}`,
+    });
+
+    const nativeResp = await saveVideoViaNativeHost({
+      filename,
+      directory: targetDir,
+      directUrls: videoCands.directUrls,
+      vRedditId: videoCands.vRedditId,
+      streamUrl: videoCands.streamUrl,
+      pageUrl: videoCands.targetPageUrl || pageUrl,
+    });
+
+    if (nativeResp && nativeResp.ok) {
+      const finalName = nativeResp.filename || filename;
+      const displayDir = nativeResp.displayDir || (targetDir === 'videos' ? '~/Videos' : '~/Downloads');
+      const videoFormat = (nativeResp.videoFormat || 'mp4').toLowerCase();
+
+      await saveLastResult({
+        ok: true,
+        mediaKind: 'video',
+        videoFormat,
+        filename: finalName,
+        savedPath: nativeResp.savedPath || '',
+        displayDir,
+        savedVia: 'native-videos',
+        byteLength: nativeResp.byteLength || 0,
+        sourceUrl: videoCands.targetPageUrl || videoCands.directUrls[0] || pageUrl,
+        title,
+      });
+
+      await notifyTabToast(tab, {
+        ok: true,
+        mediaKind: 'video',
+        filename: finalName,
+        displayDir,
+        byteLength: nativeResp.byteLength || 0,
+      });
+
+      setBadge(videoFormat === 'webm' ? 'WBM' : 'MP4', '#00c853', 3500);
+      return { ok: true, filename: finalName, displayDir, mediaKind: 'video' };
+    }
+
+    // Fallback to chrome.downloads when native host is unavailable and a direct video URL exists.
+    if (nativeResp && nativeResp.unavailable && videoCands.directUrls.length > 0) {
+      const directUrl = videoCands.directUrls[0];
+      pendingFilenamesByBlobUrl.set(directUrl, filename);
+
+      const downloadOpts = {
+        url: directUrl,
+        filename,
+        conflictAction: 'uniquify',
+      };
+      if (settings.downloadPrompt === 'ask') {
+        downloadOpts.saveAs = true;
+      } else if (settings.downloadPrompt === 'direct') {
+        downloadOpts.saveAs = false;
+      }
+
+      const downloadId = await chrome.downloads.download(downloadOpts);
+      pendingFilenamesById.set(downloadId, filename);
+
+      await saveLastResult({
+        ok: true,
+        mediaKind: 'video',
+        videoFormat: 'mp4',
+        filename,
+        displayDir: 'Downloads',
+        savedVia: 'chrome-downloads',
+        byteLength: 0,
+        sourceUrl: directUrl,
+        title,
+      });
+
+      await notifyTabToast(tab, {
+        ok: true,
+        mediaKind: 'video',
+        filename,
+        displayDir: 'Downloads',
+        byteLength: 0,
+      });
+
+      setBadge('MP4', '#00c853', 3500);
+      return { ok: true, filename, displayDir: 'Downloads', mediaKind: 'video' };
+    }
+
+    const errDetail =
+      nativeResp && nativeResp.unavailable
+        ? 'Run ./install-native-host.sh to save short videos directly into ~/Videos'
+        : nativeResp?.error || 'Could not download short video';
+    throw new Error(errDetail);
+  } catch (err) {
+    const errMsg = err && err.message ? err.message : 'Video download failed';
+    await saveLastResult({
+      ok: false,
+      mediaKind: 'video',
+      error: errMsg,
+      sourceUrl: infoSrcUrl || infoPageUrl || '',
+    });
+    await notifyTabToast(tab, {
+      ok: false,
+      error: errMsg,
+    });
+    setBadge('!', '#ff1744', 4500);
+    return { ok: false, error: errMsg };
+  }
+}
+
+function shouldRouteToVideo({ info, ctx, tab }) {
+  if (info.mediaType === 'video') return true;
+  if (ctx && ctx.mediaType === 'video') return true;
+  if (
+    info.srcUrl &&
+    (core.isDirectVideoOrStreamUrl(info.srcUrl) || core.extractVRedditId(info.srcUrl))
+  ) {
+    return true;
+  }
+  if (
+    !info.srcUrl &&
+    info.linkUrl &&
+    (core.isDirectVideoOrStreamUrl(info.linkUrl) ||
+      core.extractVRedditId(info.linkUrl) ||
+      core.isShortVideoPageUrl(info.linkUrl))
+  ) {
+    return true;
+  }
+  if (
+    !info.srcUrl &&
+    !ctx?.srcUrl &&
+    !ctx?.bestSrcsetUrl &&
+    !ctx?.domOriginalUrl &&
+    core.isShortVideoPageUrl(ctx?.pageUrl || info.pageUrl || tab?.url || '')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function handleContextMenuClick(info, tab) {
+  const frameId = typeof info.frameId === 'number' ? info.frameId : 0;
+  const infoSrcUrl = info.srcUrl || '';
+  const infoPageUrl = info.pageUrl || '';
+
+  const ctx = await getContextForClick(tab, {
+    srcUrl: infoSrcUrl,
+    frameId,
+    pageUrl: infoPageUrl,
+    mode: 'auto',
+    mediaType: info.mediaType || '',
+  });
+
+  if (shouldRouteToVideo({ info, ctx, tab })) {
+    return executeVideoSave({
+      tab,
+      infoSrcUrl,
+      infoLinkUrl: info.linkUrl || '',
+      infoPageUrl,
+      frameUrl: info.frameUrl || '',
+      frameId,
+      usePrimaryPageVideo: false,
+      prefetchedCtx: ctx,
+    });
+  }
+
+  return executeImageSave({
+    tab,
+    infoSrcUrl,
+    frameId,
+    infoPageUrl,
+    usePrimaryPageImage: false,
+    prefetchedCtx: ctx,
+  });
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
-  void executeImageSave({
-    tab,
-    infoSrcUrl: info.srcUrl || '',
-    frameId: typeof info.frameId === 'number' ? info.frameId : 0,
-    infoPageUrl: info.pageUrl || '',
-    usePrimaryPageImage: false,
-  });
+  void handleContextMenuClick(info, tab);
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.type !== 'SAVE_ACTIVE_TAB_IMAGE') return false;
-  chrome.tabs
-    .query({ active: true, currentWindow: true })
-    .then(([tab]) =>
-      executeImageSave({
-        tab,
-        infoSrcUrl: '',
-        frameId: 0,
-        infoPageUrl: tab?.url || '',
-        usePrimaryPageImage: true,
-      })
-    )
-    .then(sendResponse)
-    .catch((err) => {
-      sendResponse({ ok: false, error: err && err.message ? err.message : 'Save failed' });
-    });
-  return true;
+  if (!msg) return false;
+
+  if (msg.type === 'SAVE_ACTIVE_TAB_IMAGE') {
+    chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) =>
+        executeImageSave({
+          tab,
+          infoSrcUrl: '',
+          frameId: 0,
+          infoPageUrl: tab?.url || '',
+          usePrimaryPageImage: true,
+        })
+      )
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({ ok: false, error: err && err.message ? err.message : 'Save failed' });
+      });
+    return true;
+  }
+
+  if (msg.type === 'SAVE_ACTIVE_TAB_VIDEO') {
+    chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) =>
+        executeVideoSave({
+          tab,
+          infoSrcUrl: '',
+          frameId: 0,
+          infoPageUrl: tab?.url || '',
+          usePrimaryPageVideo: true,
+        })
+      )
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({ ok: false, error: err && err.message ? err.message : 'Video save failed' });
+      });
+    return true;
+  }
+
+  return false;
 });

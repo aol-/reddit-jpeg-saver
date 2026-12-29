@@ -18,6 +18,7 @@
   const lastResultBox = document.getElementById('lastResultBox');
   const nativeHostRow = document.getElementById('nativeHostRow');
   const savePageBtn = document.getElementById('savePageBtn');
+  const saveVideoBtn = document.getElementById('saveVideoBtn');
 
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -31,7 +32,7 @@
     lastResultBox.innerHTML = '';
     if (!result) {
       lastResultBox.className = 'status-empty';
-      lastResultBox.textContent = 'No images saved yet.';
+      lastResultBox.textContent = 'No images or videos saved yet.';
       return;
     }
 
@@ -55,13 +56,18 @@
     const nameEl = document.createElement('div');
     nameEl.className = 'status-filename';
     const dirPrefix = result.displayDir ? `${result.displayDir}/` : '';
-    nameEl.textContent = `${dirPrefix}${result.filename || 'image.jpg'}`;
+    const defaultName = result.mediaKind === 'video' ? 'video.mp4' : 'image.jpg';
+    nameEl.textContent = `${dirPrefix}${result.filename || defaultName}`;
 
     const metaEl = document.createElement('div');
     metaEl.className = 'status-meta';
 
     const pill = document.createElement('span');
-    if (result.wasTranscoded) {
+    if (result.mediaKind === 'video') {
+      pill.className = 'pill pill-cyan';
+      const fmt = String(result.videoFormat || 'mp4').toUpperCase();
+      pill.textContent = `SHORT VIDEO \u2014 ${fmt}`;
+    } else if (result.wasTranscoded) {
       pill.className = 'pill pill-amber';
       const orig = String(result.originalFormat || 'image').toUpperCase();
       pill.textContent = `CONVERTED ${orig} \u2192 JPEG`;
@@ -94,7 +100,9 @@
       nativeHostRow.innerHTML = '';
       if (!err && resp && resp.ok) {
         const label = document.createElement('span');
-        label.textContent = resp.picturesDisplayDir || '~/Pictures';
+        const picDir = resp.picturesDisplayDir || '~/Pictures';
+        const vidDir = resp.videosDisplayDir || '~/Videos';
+        label.textContent = `${picDir} \u2022 ${vidDir}`;
         const pill = document.createElement('span');
         pill.className = 'pill pill-green';
         pill.textContent = 'DIRECT SAVE ACTIVE';
@@ -103,7 +111,7 @@
       } else {
         const label = document.createElement('span');
         label.className = 'status-empty';
-        label.textContent = 'Run ./install-native-host.sh for ~/Pictures';
+        label.textContent = 'Run ./install-native-host.sh for direct save';
         const pill = document.createElement('span');
         pill.className = 'pill pill-muted';
         pill.textContent = 'DOWNLOADS FALLBACK';
@@ -147,12 +155,23 @@
   if (savePageBtn) {
     savePageBtn.addEventListener('click', () => {
       savePageBtn.disabled = true;
-      savePageBtn.textContent = 'Saving original JPEG...';
+      savePageBtn.textContent = 'Saving JPEG...';
       chrome.runtime.sendMessage({ type: 'SAVE_ACTIVE_TAB_IMAGE' }, (resp) => {
         void chrome.runtime.lastError;
         savePageBtn.disabled = false;
-        savePageBtn.textContent =
-          resp && resp.ok ? 'Saved! Save Page Artwork / Image Again' : 'Save Page Artwork / Image as JPEG';
+        savePageBtn.textContent = resp && resp.ok ? 'Saved JPEG!' : 'Save Image (.jpg)';
+      });
+    });
+  }
+
+  if (saveVideoBtn) {
+    saveVideoBtn.addEventListener('click', () => {
+      saveVideoBtn.disabled = true;
+      saveVideoBtn.textContent = 'Saving Video...';
+      chrome.runtime.sendMessage({ type: 'SAVE_ACTIVE_TAB_VIDEO' }, (resp) => {
+        void chrome.runtime.lastError;
+        saveVideoBtn.disabled = false;
+        saveVideoBtn.textContent = resp && resp.ok ? 'Saved Video!' : 'Save Video (.mp4)';
       });
     });
   }

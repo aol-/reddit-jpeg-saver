@@ -25,6 +25,10 @@
   if (!core) return;
 
   const CONTEXT_TTL_MS = 30000;
+  const VIDEO_PLAYER_SELECTOR =
+    'shreddit-player, shreddit-player-2, shreddit-player-static, [data-testid="shreddit-player-wrapper"]';
+  const VIDEO_IFRAME_SELECTOR =
+    'iframe[src*="player.vimeo.com"], iframe[src*="youtube.com/embed"], iframe[src*="youtube-nocookie.com/embed"], iframe[src*="redgifs.com/ifr"], iframe[src*="streamable.com/e"], iframe[src*="tiktok.com/embed"]';
   const WORKSPACE_HOST_SUFFIXES = [
     'docs.google.com',
     'drive.google.com',
@@ -135,6 +139,287 @@
       }
     }
     return results;
+  }
+
+  function findVideoTargetsDeep(root, results = { videos: [], players: [], iframes: [] }) {
+    if (!root || typeof root.querySelectorAll !== 'function') return results;
+    for (const v of root.querySelectorAll('video')) {
+      results.videos.push(v);
+    }
+    for (const p of root.querySelectorAll(VIDEO_PLAYER_SELECTOR)) {
+      results.players.push(p);
+    }
+    for (const f of root.querySelectorAll(VIDEO_IFRAME_SELECTOR)) {
+      results.iframes.push(f);
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        findVideoTargetsDeep(el.shadowRoot, results);
+      }
+    }
+    return results;
+  }
+
+  function extractVideoDetails(videoEl, playerEl, iframeEl) {
+    const resolvedPlayer =
+      playerEl || (videoEl ? closestComposed(videoEl, VIDEO_PLAYER_SELECTOR) : null);
+    const resolvedVideo =
+      videoEl || (resolvedPlayer ? querySelectorDeep(resolvedPlayer, 'video') : null);
+
+    let videoSrc = '';
+    const sourceUrls = [];
+    if (resolvedVideo) {
+      videoSrc =
+        resolvedVideo.currentSrc ||
+        resolvedVideo.getAttribute('src') ||
+        resolvedVideo.src ||
+        '';
+      for (const s of resolvedVideo.querySelectorAll('source[src]')) {
+        const raw = (s.getAttribute('src') || '').trim();
+        if (!raw) continue;
+        try {
+          sourceUrls.push(new URL(raw, document.baseURI).toString());
+        } catch {
+          sourceUrls.push(raw);
+        }
+      }
+    }
+
+    const packagedHost =
+      (resolvedPlayer && resolvedPlayer.hasAttribute('packaged-media-json')
+        ? resolvedPlayer
+        : null) ||
+      (resolvedPlayer || resolvedVideo
+        ? closestComposed(resolvedPlayer || resolvedVideo, '[packaged-media-json]')
+        : null);
+    const packagedMediaJson = packagedHost
+      ? packagedHost.getAttribute('packaged-media-json') || ''
+      : '';
+    const playerSrc = resolvedPlayer ? resolvedPlayer.getAttribute('src') || '' : '';
+    const embedUrl = iframeEl ? iframeEl.src || iframeEl.getAttribute('src') || '' : '';
+
+    const anchor = resolvedPlayer || resolvedVideo || iframeEl;
+    const postEl = anchor
+      ? closestComposed(anchor, 'shreddit-post, .thing, [data-testid="post-container"]')
+      : null;
+    const postContentUrl = postEl
+      ? postEl.getAttribute('content-url') || postEl.getAttribute('data-url') || ''
+      : '';
+    let postPageUrl = '';
+    if (postEl) {
+      const rawPerm =
+        postEl.getAttribute('permalink') || postEl.getAttribute('data-permalink') || '';
+      if (rawPerm) {
+        try {
+          postPageUrl = new URL(rawPerm, window.location.origin).toString();
+        } catch {
+          postPageUrl = '';
+        }
+      }
+      if (!postPageUrl) {
+        const commLink = postEl.querySelector('a[href*="/comments/"]');
+        if (commLink && commLink.href) {
+          postPageUrl = commLink.href;
+        }
+      }
+    }
+
+    return {
+      videoSrc,
+      sourceUrls,
+      packagedMediaJson,
+      playerSrc,
+      embedUrl,
+      postContentUrl,
+      postPageUrl,
+    };
+  }
+
+  function findBestOverlappingVideoTarget(x, y) {
+    const found = findVideoTargetsDeep(document);
+    const hits = [];
+
+    for (const player of found.players) {
+      const rect = player.getBoundingClientRect();
+      if (rect.width < 48 || rect.height < 48) continue;
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+      if (!isElementVisible(player)) continue;
+      const innerVideo = querySelectorDeep(player, 'video');
+      const playing = Boolean(innerVideo && !innerVideo.paused && !innerVideo.ended);
+      hits.push({
+        videoEl: innerVideo,
+        playerEl: player,
+        videoIframeEl: null,
+        priority: 3,
+        playing,
+        area: rect.width * rect.height,
+      });
+    }
+
+    for (const video of found.videos) {
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 48 || rect.height < 48) continue;
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+      if (!isElementVisible(video)) continue;
+      const player = closestComposed(video, VIDEO_PLAYER_SELECTOR);
+      const playing = Boolean(!video.paused && !video.ended);
+      hits.push({
+        videoEl: video,
+        playerEl: player,
+        videoIframeEl: null,
+        priority: player ? 3 : 2,
+        playing,
+        area: rect.width * rect.height,
+      });
+    }
+
+    for (const iframe of found.iframes) {
+      const rect = iframe.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) continue;
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+      if (!isElementVisible(iframe)) continue;
+      hits.push({
+        videoEl: null,
+        playerEl: null,
+        videoIframeEl: iframe,
+        priority: 1,
+        playing: false,
+        area: rect.width * rect.height,
+      });
+    }
+
+    if (hits.length === 0) return null;
+    hits.sort((a, b) => {
+      if (a.playing !== b.playing) return a.playing ? -1 : 1;
+      if (a.priority !== b.priority) return b.priority - a.priority;
+      return b.area - a.area;
+    });
+    return hits[0];
+  }
+
+  function findPrimaryPageVideo() {
+    const found = findVideoTargetsDeep(document);
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const candidates = [];
+
+    function visibleOverlap(rect) {
+      const ix = Math.max(0, Math.min(rect.right, vw) - Math.max(rect.left, 0));
+      const iy = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      return ix * iy;
+    }
+
+    for (const player of found.players) {
+      const rect = player.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 120 || !isElementVisible(player)) continue;
+      const innerVideo = querySelectorDeep(player, 'video');
+      candidates.push({
+        videoEl: innerVideo,
+        playerEl: player,
+        videoIframeEl: null,
+        playing: Boolean(innerVideo && !innerVideo.paused && !innerVideo.ended),
+        visibleArea: visibleOverlap(rect),
+        area: rect.width * rect.height,
+      });
+    }
+
+    for (const video of found.videos) {
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 120 || !isElementVisible(video)) continue;
+      const player = closestComposed(video, VIDEO_PLAYER_SELECTOR);
+      candidates.push({
+        videoEl: video,
+        playerEl: player,
+        videoIframeEl: null,
+        playing: Boolean(!video.paused && !video.ended),
+        visibleArea: visibleOverlap(rect),
+        area: rect.width * rect.height,
+      });
+    }
+
+    for (const iframe of found.iframes) {
+      const rect = iframe.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 120 || !isElementVisible(iframe)) continue;
+      candidates.push({
+        videoEl: null,
+        playerEl: null,
+        videoIframeEl: iframe,
+        playing: false,
+        visibleArea: visibleOverlap(rect),
+        area: rect.width * rect.height,
+      });
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (a.playing !== b.playing) return a.playing ? -1 : 1;
+        if (a.visibleArea !== b.visibleArea) return b.visibleArea - a.visibleArea;
+        return b.area - a.area;
+      });
+      const best = candidates[0];
+      return {
+        mediaType: 'video',
+        videoEl: best.videoEl,
+        playerEl: best.playerEl,
+        videoIframeEl: best.videoIframeEl,
+        videoDetails: extractVideoDetails(best.videoEl, best.playerEl, best.videoIframeEl),
+        imgEl: null,
+        hasVisualTarget: true,
+      };
+    }
+
+    if (core.isRedditHost(window.location.hostname)) {
+      const vidPost = document.querySelector(
+        'shreddit-post[post-type="video"], shreddit-post[content-url*="v.redd.it"]'
+      );
+      if (vidPost) {
+        const player = querySelectorDeep(vidPost, VIDEO_PLAYER_SELECTOR);
+        const video = querySelectorDeep(vidPost, 'video');
+        return {
+          mediaType: 'video',
+          videoEl: video,
+          playerEl: player || vidPost,
+          videoIframeEl: null,
+          videoDetails: extractVideoDetails(video, player || vidPost, null),
+          imgEl: null,
+          hasVisualTarget: true,
+        };
+      }
+    }
+
+    const ogVideo =
+      document.querySelector('meta[property="og:video:secure_url"]')?.getAttribute('content')?.trim() ||
+      document.querySelector('meta[property="og:video"]')?.getAttribute('content')?.trim() ||
+      '';
+    if (ogVideo || core.isShortVideoPageUrl(window.location.href)) {
+      return {
+        mediaType: 'video',
+        videoEl: null,
+        playerEl: null,
+        videoIframeEl: null,
+        videoDetails: {
+          videoSrc: ogVideo,
+          sourceUrls: [],
+          packagedMediaJson: '',
+          playerSrc: '',
+          embedUrl: '',
+          postContentUrl: '',
+          postPageUrl: '',
+        },
+        imgEl: null,
+        hasVisualTarget: true,
+      };
+    }
+
+    return {
+      mediaType: 'video',
+      videoEl: null,
+      playerEl: null,
+      videoIframeEl: null,
+      videoDetails: null,
+      imgEl: null,
+      hasVisualTarget: false,
+    };
   }
 
   function getImgSrc(img) {
@@ -340,6 +625,9 @@
   function findVisualTargetAtPoint(clientX, clientY, path) {
     let imgEl = null;
     let canvasEl = null;
+    let videoEl = null;
+    let playerEl = null;
+    let videoIframeEl = null;
     let bgUrl = '';
     let inMediaViewer = false;
 
@@ -354,6 +642,29 @@
       if (!inMediaViewer && typeof node.matches === 'function' && node.matches(viewerSelector)) {
         inMediaViewer = true;
       }
+      if (!playerEl && typeof node.matches === 'function' && node.matches(VIDEO_PLAYER_SELECTOR)) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width >= 48 && rect.height >= 48) {
+          playerEl = node;
+        }
+      }
+      if (!videoEl && node.tagName === 'VIDEO') {
+        const rect = node.getBoundingClientRect();
+        if (rect.width >= 48 && rect.height >= 48) {
+          videoEl = node;
+        }
+      }
+      if (
+        !videoIframeEl &&
+        node.tagName === 'IFRAME' &&
+        typeof node.matches === 'function' &&
+        node.matches(VIDEO_IFRAME_SELECTOR)
+      ) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width >= 80 && rect.height >= 80) {
+          videoIframeEl = node;
+        }
+      }
       if (!imgEl && node.tagName === 'IMG') {
         const rect = node.getBoundingClientRect();
         if (rect.width >= 24 || rect.height >= 24 || node.naturalWidth >= 24) {
@@ -365,6 +676,16 @@
         if (rect.width >= 80 && rect.height >= 80) {
           canvasEl = node;
         }
+      }
+    }
+
+    // Geometric hit-test defeats transparent player overlays covering <video> / <shreddit-player>.
+    const geometricVideo = findBestOverlappingVideoTarget(clientX, clientY);
+    if (geometricVideo) {
+      if (!playerEl && geometricVideo.playerEl) playerEl = geometricVideo.playerEl;
+      if (!videoEl && geometricVideo.videoEl) videoEl = geometricVideo.videoEl;
+      if (!videoIframeEl && geometricVideo.videoIframeEl) {
+        videoIframeEl = geometricVideo.videoIframeEl;
       }
     }
 
@@ -383,6 +704,36 @@
         ) {
           imgEl = geometricImg;
         }
+      }
+    }
+
+    // If right-clicking a video/player (even over an unplayed poster <img>), treat as video target.
+    if (playerEl || videoEl || videoIframeEl) {
+      const targetBox = (playerEl || videoEl || videoIframeEl).getBoundingClientRect();
+      const videoArea = targetBox.width * targetBox.height;
+      const imgArea = imgEl
+        ? imgEl.getBoundingClientRect().width * imgEl.getBoundingClientRect().height
+        : 0;
+      const imgInsidePlayer = Boolean(
+        imgEl &&
+          (closestComposed(imgEl, VIDEO_PLAYER_SELECTOR) ||
+            (playerEl && playerEl.contains(imgEl)))
+      );
+      if (!imgEl || imgInsidePlayer || videoArea >= imgArea * 0.5) {
+        return {
+          mediaType: 'video',
+          videoEl,
+          playerEl,
+          videoIframeEl,
+          videoDetails: extractVideoDetails(videoEl, playerEl, videoIframeEl),
+          imgEl: null,
+          canvasEl: null,
+          bgUrl: '',
+          fallbackUrl: '',
+          deepZoomTileUrl: '',
+          inMediaViewer,
+          hasVisualTarget: true,
+        };
       }
     }
 
@@ -461,6 +812,11 @@
 
     const hasVisualTarget = Boolean(imgEl || bgUrl || fallbackUrl || deepZoomTileUrl || canvasEl);
     return {
+      mediaType: 'image',
+      videoEl: null,
+      playerEl: null,
+      videoIframeEl: null,
+      videoDetails: null,
       imgEl,
       canvasEl,
       bgUrl,
@@ -672,13 +1028,19 @@
   }
 
   function extractContext(visual, path = [], fallbackSrcUrl = '') {
+    const mediaType = (visual && visual.mediaType) || 'image';
     const imgEl = visual ? visual.imgEl : null;
+    const anchorEl =
+      (visual && (visual.playerEl || visual.videoEl || visual.videoIframeEl || visual.imgEl)) ||
+      null;
+    const videoDetails = (visual && visual.videoDetails) || null;
     const pageUrl = window.location.href;
     const isReddit = core.isRedditHost(window.location.hostname);
     const isArtsy = isArtsyHost(window.location.hostname);
 
     const bestSrcsetUrl = imgEl ? extractBestSrcsetUrl(imgEl) : '';
     const srcUrl =
+      (mediaType === 'video' && videoDetails && (videoDetails.videoSrc || videoDetails.playerSrc)) ||
       (imgEl ? getImgSrc(imgEl) : '') ||
       (visual && visual.deepZoomTileUrl) ||
       (visual && visual.bgUrl) ||
@@ -687,13 +1049,15 @@
       '';
 
     const srcInfo = core.extractRedditMediaInfo(srcUrl);
-    const permalinkInfo = core.parseRedditPermalink(pageUrl);
+    const permalinkInfo = core.parseRedditPermalink(
+      (videoDetails && videoDetails.postPageUrl) || pageUrl
+    );
     const referrerPermalinkInfo = core.parseRedditPermalink(document.referrer || '');
 
     let title = '';
     let subreddit = permalinkInfo ? permalinkInfo.subreddit : '';
     let domOriginalUrl = (visual && visual.deepZoomTileUrl) || '';
-    let preferTitle = false;
+    let preferTitle = mediaType === 'video';
 
     if (isReddit) {
       // 1. Modern Shreddit <shreddit-post>
@@ -704,8 +1068,8 @@
           break;
         }
       }
-      if (!shredditPost && imgEl) {
-        shredditPost = closestComposed(imgEl, 'shreddit-post');
+      if (!shredditPost && anchorEl) {
+        shredditPost = closestComposed(anchorEl, 'shreddit-post');
       }
       if (shredditPost) {
         const info = getPostFromShredditElement(shredditPost, imgEl, srcUrl);
@@ -717,8 +1081,8 @@
       }
 
       // 2. Old Reddit .thing
-      if (!title && imgEl) {
-        const thing = closestComposed(imgEl, '.thing');
+      if (!title && anchorEl) {
+        const thing = closestComposed(anchorEl, '.thing');
         if (thing) {
           title = core.cleanRedditTitle(
             thing.querySelector('a.title, p.title a')?.textContent,
@@ -727,7 +1091,7 @@
           subreddit = thing.getAttribute('data-subreddit') || subreddit;
           const dataUrl = thing.getAttribute('data-url') || '';
           const dataInfo = core.extractRedditMediaInfo(dataUrl);
-          const isGallery = Boolean(closestComposed(imgEl, '.gallery-item, .media-gallery'));
+          const isGallery = Boolean(imgEl && closestComposed(imgEl, '.gallery-item, .media-gallery'));
           if ((dataInfo.isIReddit || dataInfo.isMediaReddit) && !isGallery) {
             domOriginalUrl = dataInfo.cleanUrl;
           }
@@ -735,8 +1099,8 @@
       }
 
       // 3. Legacy New Reddit [data-testid="post-container"]
-      if (!title && imgEl) {
-        const container = closestComposed(imgEl, '[data-testid="post-container"]');
+      if (!title && anchorEl) {
+        const container = closestComposed(anchorEl, '[data-testid="post-container"]');
         if (container) {
           title = core.cleanRedditTitle(
             container.querySelector(
@@ -744,7 +1108,7 @@
             )?.textContent,
             'post'
           );
-          const linkEl = closestComposed(imgEl, 'a[href]');
+          const linkEl = imgEl ? closestComposed(imgEl, 'a[href]') : null;
           if (linkEl && linkEl.href) {
             const linkInfo = core.extractRedditMediaInfo(linkEl.href);
             if (linkInfo.isIReddit || linkInfo.isMediaReddit) domOriginalUrl = linkInfo.cleanUrl;
@@ -752,7 +1116,7 @@
         }
       }
 
-      // 4. Fullscreen lightbox or comment image outside <shreddit-post>
+      // 4. Fullscreen lightbox or comment media outside <shreddit-post>
       if (!title) {
         if (srcInfo.mediaId) {
           const matched = findMatchingPostByMediaId(srcInfo.mediaId);
@@ -772,9 +1136,9 @@
           }
         }
 
-        if (!title && imgEl) {
+        if (!title && anchorEl) {
           const dialog = closestComposed(
-            imgEl,
+            anchorEl,
             'shreddit-media-lightbox, shreddit-media-lightbox-listener, [role="dialog"]'
           );
           if (dialog) {
@@ -815,7 +1179,13 @@
       }
     } else if (isArtsy) {
       preferTitle = true;
-      title = extractArtsyTitle(imgEl);
+      title = extractArtsyTitle(anchorEl);
+    } else if (mediaType === 'video') {
+      const ogTitle =
+        document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || '';
+      const cleanedDoc = core.cleanGeneralPageTitle(document.title || '');
+      const cleanedOg = core.cleanGeneralPageTitle(ogTitle);
+      title = cleanedDoc || cleanedOg || (document.title || '').trim();
     } else {
       const rawAlt = imgEl ? (imgEl.getAttribute('alt') || '').trim() : '';
       const figCaption = imgEl
@@ -825,6 +1195,9 @@
     }
 
     return {
+      mediaType,
+      videoDetails,
+      hasVisualTarget: Boolean(visual && visual.hasVisualTarget),
       srcUrl,
       bestSrcsetUrl,
       pageUrl,
@@ -861,13 +1234,27 @@
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     shadow.innerHTML = '';
 
+    const isPending = Boolean(payload.pending);
+    const borderColor = isPending
+      ? 'rgba(0, 176, 255, 0.6)'
+      : payload.ok
+        ? 'rgba(0, 210, 106, 0.55)'
+        : 'rgba(255, 77, 79, 0.65)';
+    const hdrColor = isPending
+      ? '#00b0ff'
+      : payload.ok
+        ? payload.wasTranscoded
+          ? '#ffb300'
+          : '#00d26a'
+        : '#ff4d4f';
+
     const style = document.createElement('style');
     style.textContent = `
       .toast {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         background: rgba(13, 18, 26, 0.96);
         color: #eef4fc;
-        border: 1px solid ${payload.ok ? 'rgba(0, 210, 106, 0.55)' : 'rgba(255, 77, 79, 0.65)'};
+        border: 1px solid ${borderColor};
         border-radius: 10px;
         padding: 11px 14px;
         max-width: 390px;
@@ -891,7 +1278,7 @@
         font-size: 11px;
         letter-spacing: 0.04em;
         text-transform: uppercase;
-        color: ${payload.ok ? (payload.wasTranscoded ? '#ffb300' : '#00d26a') : '#ff4d4f'};
+        color: ${hdrColor};
       }
       .file {
         color: #ffffff;
@@ -910,8 +1297,12 @@
 
     const hdr = document.createElement('div');
     hdr.className = 'hdr';
-    if (!payload.ok) {
-      hdr.textContent = 'Reddit JPEG Saver — Error';
+    if (isPending) {
+      hdr.textContent = 'Downloading Short Video...';
+    } else if (!payload.ok) {
+      hdr.textContent = 'Reddit JPEG Saver \u2014 Error';
+    } else if (payload.mediaKind === 'video') {
+      hdr.textContent = 'Saved Short Video';
     } else if (payload.wasTranscoded) {
       const orig = String(payload.originalFormat || 'image').toUpperCase();
       hdr.textContent = `Converted ${orig} \u2192 JPEG`;
@@ -921,14 +1312,20 @@
 
     const fileEl = document.createElement('div');
     fileEl.className = 'file';
-    fileEl.textContent = payload.ok
-      ? `${payload.displayDir || '~/Pictures'}/${payload.filename || 'image.jpg'}`
-      : payload.error || 'Save failed';
+    if (isPending) {
+      fileEl.textContent = payload.message || 'Saving to ~/Videos...';
+    } else if (payload.ok) {
+      const defaultDir = payload.mediaKind === 'video' ? '~/Videos' : '~/Pictures';
+      const defaultFile = payload.mediaKind === 'video' ? 'video.mp4' : 'image.jpg';
+      fileEl.textContent = `${payload.displayDir || defaultDir}/${payload.filename || defaultFile}`;
+    } else {
+      fileEl.textContent = payload.error || 'Save failed';
+    }
 
     card.appendChild(hdr);
     card.appendChild(fileEl);
 
-    if (payload.ok && payload.byteLength) {
+    if (!isPending && payload.ok && payload.byteLength) {
       const meta = document.createElement('div');
       meta.className = 'meta';
       meta.textContent = formatBytes(payload.byteLength);
@@ -941,6 +1338,7 @@
     requestAnimationFrame(() => card.classList.add('visible'));
 
     if (toastHideTimer) clearTimeout(toastHideTimer);
+    const hideDelayMs = isPending ? 45000 : 3800;
     toastHideTimer = setTimeout(() => {
       card.classList.remove('visible');
       setTimeout(() => {
@@ -948,7 +1346,7 @@
           host.remove();
         }
       }, 220);
-    }, 3800);
+    }, hideDelayMs);
   }
 
   window.addEventListener(
@@ -990,6 +1388,32 @@
       return false;
     }
 
+    if (msg.type === 'GET_TOP_PAGE_META') {
+      const isReddit = core.isRedditHost(window.location.hostname);
+      const isArtsy = isArtsyHost(window.location.hostname);
+      let title = '';
+      if (isArtsy) {
+        title = extractArtsyTitle(null);
+      } else if (isReddit) {
+        const primaryPost = document.querySelector('shreddit-post');
+        if (primaryPost) {
+          title = getPostFromShredditElement(primaryPost, null, '')?.title || '';
+        }
+        if (!title) {
+          title = core.cleanRedditTitle(document.title, 'document-title');
+        }
+      } else {
+        title = core.cleanGeneralPageTitle(document.title || '');
+      }
+      sendResponse({
+        title,
+        pageUrl: window.location.href,
+        isRedditPage: isReddit,
+        isArtsy,
+      });
+      return false;
+    }
+
     if (msg.type === 'GET_PRIMARY_PAGE_IMAGE') {
       const primary = findPrimaryPageVisual();
       const ctx = extractContext(primary, [], '');
@@ -997,15 +1421,31 @@
       return false;
     }
 
-    if (msg.type === 'GET_CONTEXT_FOR_IMAGE') {
+    if (msg.type === 'GET_PRIMARY_PAGE_VIDEO') {
+      const primaryVid = findPrimaryPageVideo();
+      const ctx = extractContext(primaryVid, [], '');
+      sendResponse(ctx);
+      return false;
+    }
+
+    if (msg.type === 'GET_CONTEXT_FOR_IMAGE' || msg.type === 'GET_CONTEXT_FOR_MEDIA') {
       const reqSrc = msg.srcUrl || '';
       const now = Date.now();
       if (
         lastContext &&
         now - lastContext.capturedAt <= CONTEXT_TTL_MS &&
-        (!reqSrc || !lastContext.srcUrl || isSameMediaUrl(lastContext.srcUrl, reqSrc))
+        (!reqSrc ||
+          !lastContext.srcUrl ||
+          lastContext.mediaType === 'video' ||
+          isSameMediaUrl(lastContext.srcUrl, reqSrc))
       ) {
         sendResponse(lastContext);
+        return false;
+      }
+
+      if (msg.mediaType === 'video') {
+        const primaryVid = findPrimaryPageVideo();
+        sendResponse(extractContext(primaryVid, [], reqSrc));
         return false;
       }
 
@@ -1016,7 +1456,7 @@
       }
       const fresh = extractContext(
         matchedImg || deepZoomTileUrl
-          ? { imgEl: matchedImg, deepZoomTileUrl }
+          ? { mediaType: 'image', imgEl: matchedImg, deepZoomTileUrl }
           : null,
         [],
         reqSrc

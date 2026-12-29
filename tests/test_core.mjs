@@ -524,6 +524,183 @@ function assertArrayEqual(actual, expected, message) {
   );
 }
 
+// 10. Short video detection, packaged-media-json, v.redd.it, Imgur .gifv & .mp4 naming
+{
+  // Binary video magic-byte sniffing
+  assertEqual(
+    core.detectVideoFormat(
+      new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d])
+    ),
+    'mp4',
+    'Detects MP4 ftypisom magic bytes'
+  );
+  assertEqual(
+    core.detectVideoFormat(
+      new Uint8Array([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20])
+    ),
+    'mp4',
+    'Detects QuickTime ftypqt magic bytes as mp4'
+  );
+  assertEqual(
+    core.detectVideoFormat(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81])),
+    'webm',
+    'Detects WebM/Matroska EBML header'
+  );
+  assertEqual(
+    core.detectVideoFormat(
+      new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66])
+    ),
+    'unknown',
+    'Rejects AVIF ftypavif as non-video in detectVideoFormat'
+  );
+  assertEqual(
+    core.detectVideoFormat(new TextEncoder().encode('<!DOCTYPE html>')),
+    'unknown',
+    'Rejects HTML in detectVideoFormat'
+  );
+
+  // Shreddit packaged-media-json parsing (highest resolution first + HTML-entity decoding)
+  const rawPackaged =
+    '{&quot;playbackMp4s&quot;:{&quot;permutations&quot;:[' +
+    '{&quot;source&quot;:{&quot;url&quot;:&quot;https://packaged-media.redd.it/vid480.mp4?s=1&quot;,&quot;dimensions&quot;:{&quot;width&quot;:480,&quot;height&quot;:854}}},' +
+    '{&quot;source&quot;:{&quot;url&quot;:&quot;https://packaged-media.redd.it/vid1080.mp4?s=2&quot;,&quot;dimensions&quot;:{&quot;width&quot;:1080,&quot;height&quot;:1920}}},' +
+    '{&quot;source&quot;:{&quot;url&quot;:&quot;https://packaged-media.redd.it/vid720.mp4?s=3&quot;,&quot;dimensions&quot;:{&quot;width&quot;:720,&quot;height&quot;:1280}}}' +
+    ']}}';
+  const pmUrls = core.parsePackagedMediaJson(rawPackaged);
+  assertArrayEqual(
+    pmUrls,
+    [
+      'https://packaged-media.redd.it/vid1080.mp4?s=2',
+      'https://packaged-media.redd.it/vid720.mp4?s=3',
+      'https://packaged-media.redd.it/vid480.mp4?s=1',
+    ],
+    'Parses HTML-entity-encoded packaged-media-json and sorts highest resolution first'
+  );
+
+  // v.redd.it ID extraction & video-only DASH track detection
+  assertEqual(
+    core.extractVRedditId('https://v.redd.it/abc123xyz9/HLSPlaylist.m3u8?a=1'),
+    'abc123xyz9',
+    'Extracts v.redd.it video ID from HLSPlaylist URL'
+  );
+  assertEqual(
+    core.extractVRedditId('https://v.redd.it/abc123xyz9'),
+    'abc123xyz9',
+    'Extracts v.redd.it video ID from bare v.redd.it URL'
+  );
+  assertEqual(
+    core.isVRedditDashVideoOnlyUrl('https://v.redd.it/abc123xyz9/DASH_720.mp4'),
+    true,
+    'Flags v.redd.it DASH_720.mp4 as video-only track'
+  );
+  assertEqual(
+    core.isVRedditDashVideoOnlyUrl('https://packaged-media.redd.it/abc123xyz9/video.mp4'),
+    false,
+    'Does not flag pre-muxed packaged-media.redd.it MP4 as video-only DASH track'
+  );
+
+  // extractVideoCandidates: blob: ignored as direct, DASH_720.mp4 routed to vRedditId muxer
+  const dashCands = core.extractVideoCandidates({
+    videoSrc: 'blob:https://www.reddit.com/1234-5678',
+    playerSrc: 'https://v.redd.it/vid987654/HLSPlaylist.m3u8',
+    postContentUrl: 'https://v.redd.it/vid987654/DASH_720.mp4',
+    pageUrl: 'https://www.reddit.com/r/videos/comments/xyz123/funny_cat/',
+  });
+  assertArrayEqual(
+    dashCands.directUrls,
+    [],
+    'Excludes blob: and silent v.redd.it DASH_720.mp4 from directUrls'
+  );
+  assertEqual(dashCands.vRedditId, 'vid987654', 'Extracts vRedditId for lossless audio+video muxing');
+  assertEqual(
+    dashCands.streamUrl,
+    'https://v.redd.it/vid987654/HLSPlaylist.m3u8',
+    'Preserves HLS streamUrl as fallback'
+  );
+  assertEqual(dashCands.hasVideoSource, true, 'Marks v.redd.it video candidates as downloadable');
+
+  // Imgur .gifv -> direct .mp4 rewrite (never pushes .gifv HTML wrapper to directUrls)
+  const imgurCands = core.extractVideoCandidates({
+    linkUrl: 'https://i.imgur.com/AbCd123.gifv',
+    pageUrl: 'https://www.reddit.com/r/gifs/comments/1a2b3c/cool_loop/',
+  });
+  assertArrayEqual(
+    imgurCands.directUrls,
+    ['https://i.imgur.com/AbCd123.mp4'],
+    'Rewrites Imgur .gifv to direct i.imgur.com MP4 without keeping .gifv HTML page'
+  );
+
+  // Reddit MP4-transcoded animated GIF
+  const redditGifMp4 = core.extractVideoCandidates({
+    videoSrc: 'https://preview.redd.it/coolgif123.gif?format=mp4&s=deadbeef',
+    pageUrl: 'https://www.reddit.com/r/gifs/comments/1a2b3c/cool_loop/',
+  });
+  assertArrayEqual(
+    redditGifMp4.directUrls,
+    ['https://preview.redd.it/coolgif123.gif?format=mp4&s=deadbeef'],
+    'Accepts preview.redd.it .gif?format=mp4 as direct video URL'
+  );
+
+  // Short video page URL matching
+  assertEqual(core.isShortVideoPageUrl('https://www.youtube.com/shorts/dQw4w9WgXcQ'), true, 'Matches YouTube Shorts URL');
+  assertEqual(core.isShortVideoPageUrl('https://www.instagram.com/reel/C8AbCdEf123/'), true, 'Matches Instagram Reel URL');
+  assertEqual(core.isShortVideoPageUrl('https://www.tiktok.com/@creator/video/7123456789012345678'), true, 'Matches TikTok clip URL');
+  assertEqual(core.isShortVideoPageUrl('https://www.redgifs.com/watch/coolclip'), true, 'Matches Redgifs watch URL');
+  assertEqual(core.isShortVideoPageUrl('https://player.vimeo.com/video/123456789'), true, 'Matches Vimeo embed URL');
+  assertEqual(core.isShortVideoPageUrl('https://x.com/user/status/1234567890'), false, 'Does not auto-treat generic X post as video without <video>');
+  assertEqual(core.isShortVideoPageUrl('https://www.artsy.net/artwork/alex-sher-gasp'), false, 'Does not match static Artsy artwork page as short video');
+
+  // General page title cleanup
+  assertEqual(
+    core.cleanGeneralPageTitle('(3) Tiny Kitten Jump - YouTube'),
+    'Tiny Kitten Jump',
+    'Strips unread count prefix and - YouTube suffix'
+  );
+  assertEqual(
+    core.cleanGeneralPageTitle('Street Drummer Solo | TikTok'),
+    'Street Drummer Solo',
+    'Strips | TikTok suffix'
+  );
+
+  // Video filename building (.mp4, strips double extensions, ignores HLSPlaylist/DASH_720 stems)
+  assertEqual(
+    core.buildDownloadFilename({
+      title: 'Cat jumping onto fridge.mp4',
+      subreddit: 'StartledCats',
+      includeSubreddit: true,
+      srcUrl: 'https://v.redd.it/vid987654/HLSPlaylist.m3u8',
+      pageUrl: 'https://www.reddit.com/r/StartledCats/comments/abc123/cat_jumping/',
+      isRedditPage: true,
+      extension: '.mp4',
+      mediaKind: 'video',
+    }),
+    '[r_StartledCats] Cat jumping onto fridge.mp4',
+    'Builds clean .mp4 filename without .mp4.mp4 duplication'
+  );
+  assertEqual(
+    core.buildDownloadFilename({
+      title: '(1) Cozy Rainy Alleyway - YouTube',
+      srcUrl: 'blob:https://www.youtube.com/12345',
+      pageUrl: 'https://www.youtube.com/shorts/abc12345678',
+      isRedditPage: false,
+      extension: '.mp4',
+      mediaKind: 'video',
+    }),
+    'Cozy Rainy Alleyway.mp4',
+    'Builds clean YouTube Shorts .mp4 filename from page title'
+  );
+  assertEqual(
+    core.extractUrlFilenameStem('https://v.redd.it/abc123/DASH_720.mp4'),
+    '',
+    'Treats generic DASH_720 video track stem as empty'
+  );
+  assertEqual(
+    core.extractUrlFilenameStem('https://v.redd.it/abc123/HLSPlaylist.m3u8'),
+    '',
+    'Treats generic HLSPlaylist stem as empty'
+  );
+}
+
 console.log(`Core tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   Deno.exit(1);

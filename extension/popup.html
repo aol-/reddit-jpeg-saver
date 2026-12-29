@@ -12,6 +12,7 @@
       --muted: #8b9bb0;
       --accent: #ff4500;
       --green: #00d26a;
+      --cyan: #00b0ff;
       --amber: #ffb300;
       --red: #ff4d4f;
     }
@@ -119,6 +120,12 @@
       border: 1px solid rgba(0, 210, 106, 0.35);
     }
 
+    .pill-cyan {
+      color: var(--cyan);
+      background: rgba(0, 176, 255, 0.14);
+      border: 1px solid rgba(0, 176, 255, 0.35);
+    }
+
     .pill-amber {
       color: var(--amber);
       background: rgba(255, 179, 0, 0.14);
@@ -210,19 +217,29 @@
       color: var(--text);
     }
 
+    .action-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
     .btn-save {
       width: 100%;
       background: linear-gradient(135deg, #ff5722, #e63b00);
       color: #ffffff;
       border: none;
       border-radius: 7px;
-      padding: 9px 12px;
+      padding: 9px 10px;
       font-family: inherit;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 700;
       cursor: pointer;
-      margin-bottom: 10px;
       transition: filter 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn-save-video {
+      background: linear-gradient(135deg, #0091ea, #0064b7);
     }
 
     .btn-save:hover {
@@ -241,20 +258,23 @@
       <img src="icons/icon48.png" alt="">
       <span>Reddit JPEG Saver</span>
     </div>
-    <span class="ver">v1.2.2</span>
+    <span class="ver">v1.3.0</span>
   </div>
 
-  <button type="button" id="savePageBtn" class="btn-save">Save Page Artwork / Image as JPEG</button>
+  <div class="action-grid">
+    <button type="button" id="savePageBtn" class="btn-save">Save Image (.jpg)</button>
+    <button type="button" id="saveVideoBtn" class="btn-save btn-save-video">Save Video (.mp4)</button>
+  </div>
 
   <div class="panel">
     <div class="panel-title">Last Saved</div>
-    <div id="lastResultBox" class="status-empty">No images saved yet.</div>
+    <div id="lastResultBox" class="status-empty">No images or videos saved yet.</div>
   </div>
 
   <div class="panel">
     <div class="panel-title">Save Destination</div>
     <div class="host-row" id="nativeHostRow">
-      <span class="status-empty">Checking ~/Pictures native host...</span>
+      <span class="status-empty">Checking ~/Pictures &amp; ~/Videos host...</span>
     </div>
   </div>
 
@@ -264,7 +284,7 @@
     <div class="field">
       <label for="saveLocation">Save Location</label>
       <select id="saveLocation">
-        <option value="pictures">~/Pictures folder (Direct)</option>
+        <option value="pictures">~/Pictures &amp; ~/Videos (Direct)</option>
         <option value="downloads">Chrome Downloads folder</option>
       </select>
     </div>
@@ -304,7 +324,7 @@
   </div>
 
   <div class="footer">
-    Right-click any image &rarr; <strong>Save image as original JPEG</strong>
+    Right-click any image or clip &rarr; <strong>Save original JPEG / video</strong>
   </div>
 
   <script src="popup.js"></script>

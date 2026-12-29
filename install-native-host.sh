@@ -36,7 +36,7 @@ print(json.dumps([f"chrome-extension://{eid}/" for eid in ids], indent=2))
 MANIFEST_CONTENT="$(cat <<EOF
 {
   "name": "${HOST_NAME}",
-  "description": "Direct ~/Pictures JPEG saver host for Reddit JPEG Saver Chrome extension",
+  "description": "Direct ~/Pictures & ~/Videos saver host for Reddit JPEG Saver Chrome extension",
   "path": "${HOST_DST}",
   "type": "stdio",
   "allowed_origins": ${ORIGINS_JSON}
