@@ -3,6 +3,9 @@
 A lightweight Manifest V3 Google Chrome extension that adds a single top-level **"Save original JPEG / video"** right-click context menu option (plus 1-click toolbar popup buttons) for Reddit, Artsy, and the web—recovering full master-resolution JPEGs (never WebP) directly into `~/Pictures` and short videos (with audio preserved) directly into `~/Videos`.
 
 ## Features
+- **Hardened Gallery, Short-Video/GIFV & Atomic Collision-Safe Naming (`v1.4.0`):**
+  - Handles Reddit `/gallery/<postId>` URLs, optional deterministic gallery slide numbering (`(2 of 5)`), legacy extensionless `v.redd.it/DASH_2_4_M` tracks, CMAF audio probes (`CMAF_AUDIO_128.mp4`), HTML-entity-encoded `packaged-media-json` / `&amp;` video URLs, and `www.imgur.com` + `_d` mobile `.gifv` rewrites inside `<source>` tags.
+  - Atomic collision-safe file naming (`os.link` + `O_CREAT|O_EXCL` fallback on EXDEV/EPERM filesystems, UTF-8 byte-safe truncation, Windows reserved-name guard, and high-concurrency numbered suffix resolution).
 - **Short Video Downloads to `~/Videos` (`v1.3.0`):**
   - Right-click any short video (including players covered by transparent control overlays or unplayed posters) → **Save original JPEG / video**, or click **Save Video (.mp4)** in the toolbar popup.
   - **Reddit (`reddit.com` & `v.redd.it`):** Extracts pre-muxed high-res MP4s from Shreddit `<shreddit-player>` / `<shreddit-player-2>` `packaged-media-json`, rewrites `preview.redd.it/*.gif?format=mp4`, and losslessly muxes separate `v.redd.it` `DASHPlaylist.mpd` video + audio tracks via `ffmpeg -c copy` so audio is never lost.
@@ -23,10 +26,10 @@ A lightweight Manifest V3 Google Chrome extension that adds a single top-level *
   - Registers its own `chrome.downloads.onDeterminingFilename` guard so sibling extensions cannot override filenames with raw Blob UUIDs in Chrome Downloads fallback mode.
 
 ## Install in Google Chrome (Developer Mode)
-1. Download and unzip `reddit-jpeg-saver-v1.3.0.zip` (or clone this repository):
+1. Download and unzip `reddit-jpeg-saver-v1.4.0.zip` (or clone this repository):
    ```bash
-   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.3.0.zip
-   unzip reddit-jpeg-saver-v1.3.0.zip && cd reddit-jpeg-saver
+   curl -LO https://github.com/aol-/reddit-jpeg-saver/releases/latest/download/reddit-jpeg-saver-v1.4.0.zip
+   unzip reddit-jpeg-saver-v1.4.0.zip && cd reddit-jpeg-saver
    ```
 2. Open Google Chrome and navigate to `chrome://extensions`.
 3. Enable **Developer mode** (top-right toggle), click **Load unpacked**, and select the `extension/` folder.
@@ -39,6 +42,7 @@ A lightweight Manifest V3 Google Chrome extension that adds a single top-level *
 ## Run Unit Tests
 ```bash
 deno run --allow-read tests/test_core.mjs
+python3 -m unittest discover -s tests -v
 ```
 
 ## Privacy

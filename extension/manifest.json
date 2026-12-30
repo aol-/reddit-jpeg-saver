@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reddit JPEG Saver",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Right-click images or short videos on Reddit, Artsy, and the web to save original JPEGs to ~/Pictures and short videos to ~/Videos.",
   "permissions": [
     "contextMenus",

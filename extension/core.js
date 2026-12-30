@@ -621,7 +621,10 @@
     'heix',
     'heim',
     'heis',
+    'hevc',
+    'hevx',
     'mif1',
+    'msf1',
   ]);
 
   /**
@@ -695,7 +698,7 @@
       return false;
     }
     if (parsed.hostname.toLowerCase() !== 'v.redd.it') return false;
-    return /^\/[^/]+\/(?:DASH|CMAF)_(?!AUDIO)[A-Za-z0-9_.-]+\.mp4$/i.test(parsed.pathname);
+    return /^\/[^/]+\/(?:DASH|CMAF)_(?!AUDIO)[A-Za-z0-9_.-]+(?:\.mp4)?$/i.test(parsed.pathname);
   }
 
   /**
@@ -733,10 +736,13 @@
       if (!Array.isArray(list) || list.length === 0) continue;
       for (const perm of list) {
         const src = perm?.source || perm;
-        const rawUrl = typeof src?.url === 'string' ? src.url.trim() : '';
-        if (!rawUrl || seen.has(rawUrl)) continue;
+        const rawUrl = typeof src?.url === 'string'
+          ? src.url.trim()
+          : (typeof src?.uri === 'string' ? src.uri.trim() : '');
+        const cleanUrl = rawUrl ? decodeHtmlEntities(rawUrl) : '';
+        if (!cleanUrl || seen.has(cleanUrl) || isVRedditDashVideoOnlyUrl(cleanUrl)) continue;
         try {
-          const parsed = new URL(rawUrl);
+          const parsed = new URL(cleanUrl);
           if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
         } catch {
           continue;
@@ -745,8 +751,8 @@
         const w = Number(dims.width) || 0;
         const h = Number(dims.height) || 0;
         const pixels = w > 0 && h > 0 ? w * h : Number(src?.bitrate) || 0;
-        seen.add(rawUrl);
-        scored.push({ url: rawUrl, pixels });
+        seen.add(cleanUrl);
+        scored.push({ url: cleanUrl, pixels });
       }
       // Prefer playbackMp4s (which carry audio) over gif fallback when present.
       if (scored.length > 0) break;
@@ -765,15 +771,15 @@
     if (!rawUrl || typeof rawUrl !== 'string') return '';
     let parsed;
     try {
-      parsed = new URL(rawUrl.trim());
+      parsed = new URL(decodeHtmlEntities(rawUrl.trim()));
     } catch {
       return '';
     }
     const host = parsed.hostname.toLowerCase();
-    if (host !== 'imgur.com' && host !== 'i.imgur.com' && host !== 'm.imgur.com') {
+    if (host !== 'imgur.com' && host !== 'www.imgur.com' && host !== 'i.imgur.com' && host !== 'm.imgur.com') {
       return '';
     }
-    const m = parsed.pathname.match(/^\/([A-Za-z0-9]{5,12})\.(?:gifv|gif|mp4|webm)$/i);
+    const m = parsed.pathname.match(/^\/([A-Za-z0-9]{5,12})(?:_d)?\.(?:gifv|gif|mp4|webm)$/i);
     if (!m) return '';
     return `https://i.imgur.com/${m[1]}.mp4`;
   }
@@ -856,10 +862,13 @@
       return /^\/(?:watch|ifr)\/[A-Za-z0-9_-]+/i.test(path);
     }
     if (host === 'streamable.com') {
-      return /^\/(?:e\/)?[A-Za-z0-9]{4,}/.test(path);
+      return /^\/(?:[eo]\/)?[A-Za-z0-9]{4,}/.test(path);
     }
     if (host === 'player.vimeo.com') {
       return /^\/video\/\d+/.test(path);
+    }
+    if (host === 'vimeo.com') {
+      return /^\/\d{6,}/.test(path);
     }
     return false;
   }
@@ -914,6 +923,7 @@
     }
 
     const srcList = Array.isArray(sourceUrls) ? sourceUrls : [];
+    const normUrl = (u) => (typeof u === 'string' ? decodeHtmlEntities(u.trim()) : '');
     const allInputs = [
       playerSrc,
       postContentUrl,
@@ -922,10 +932,10 @@
       linkUrl,
       embedUrl,
       pageUrl,
-    ].filter((u) => typeof u === 'string' && u.trim());
+    ].map(normUrl).filter(Boolean);
 
-    // 2. Rewrite Imgur .gifv/.mp4/.webm to direct i.imgur.com/<id>.mp4
-    for (const u of [videoSrc, linkUrl, postContentUrl, pageUrl]) {
+    // 2. Rewrite Imgur .gifv/.mp4/.webm (including <source> tags & _d mobile URLs) to direct i.imgur.com/<id>.mp4
+    for (const u of [videoSrc, ...srcList, playerSrc, linkUrl, postContentUrl, pageUrl].map(normUrl).filter(Boolean)) {
       const imgurMp4 = rewriteImgurVideoUrl(u);
       if (imgurMp4) pushDirect(imgurMp4);
     }
@@ -940,13 +950,13 @@
     }
 
     // 4. Direct progressive video URLs & HLS/DASH stream URLs
-    const mediaInputs = [videoSrc, ...srcList, playerSrc, postContentUrl, linkUrl];
+    const mediaInputs = [videoSrc, ...srcList, playerSrc, postContentUrl, linkUrl].map(normUrl).filter(Boolean);
     for (const u of mediaInputs) {
       const kind = isDirectVideoOrStreamUrl(u);
       if (kind === 'direct') {
         pushDirect(u);
       } else if (kind === 'stream' && !streamUrl) {
-        streamUrl = u.trim();
+        streamUrl = u;
       }
     }
 
@@ -1056,6 +1066,12 @@
       const slug = userMatch[3] || '';
       const permalink = `/user/${username}/comments/${postId}${slug ? `/${slug}` : ''}/`;
       return { subreddit: `u_${username}`, postId, slug, permalink };
+    }
+
+    const galleryMatch = parsed.pathname.match(/^\/gallery\/([a-zA-Z0-9]+)(?:\/|$)/);
+    if (galleryMatch) {
+      const postId = galleryMatch[1];
+      return { subreddit: '', postId, slug: '', permalink: `/comments/${postId}/`, isGallery: true };
     }
 
     return null;
@@ -1291,6 +1307,8 @@
     preferTitle = false,
     extension = '.jpg',
     mediaKind = 'image',
+    galleryIndex = 0,
+    galleryTotal = 0,
   }) {
     const isVideo = mediaKind === 'video';
     const cleanedTitle = cleanRedditTitle(title, 'post');
@@ -1343,6 +1361,13 @@
       baseName = cleanedGeneralTitle || cleanedTitle || extractUrlFilenameStem(srcUrl) || defaultFallback;
     } else {
       baseName = extractUrlFilenameStem(srcUrl) || cleanedTitle || defaultFallback;
+    }
+
+    if (!isVideo && Number.isInteger(galleryIndex) && galleryIndex >= 1) {
+      const suffix = Number.isInteger(galleryTotal) && galleryTotal > 1
+        ? ` (${galleryIndex} of ${galleryTotal})`
+        : ` (${galleryIndex})`;
+      baseName = `${baseName}${suffix}`;
     }
 
     return sanitizeFilename(baseName, {

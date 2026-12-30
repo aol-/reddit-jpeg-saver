@@ -701,6 +701,108 @@ function assertArrayEqual(actual, expected, message) {
   );
 }
 
+// 11. v1.4.0 gallery, GIFV <source> / _d suffix, legacy DASH, and HTML-entity URL edge cases
+{
+  // Reddit /gallery/<postId> permalink parsing
+  const galPerm = core.parseRedditPermalink('https://www.reddit.com/gallery/1xyz999');
+  assert(galPerm !== null, 'Parses /gallery/<postId> URL');
+  assertEqual(galPerm.postId, '1xyz999', 'Extracts postId from /gallery/ permalink');
+  assertEqual(galPerm.isGallery, true, 'Flags /gallery/ permalink with isGallery=true');
+
+  // Gallery slide numbering in buildDownloadFilename
+  const galSlide = core.buildDownloadFilename({
+    title: 'Autumn Botanical Prints',
+    subreddit: 'BotanicalIllustration',
+    includeSubreddit: true,
+    srcUrl: 'https://i.redd.it/slide2abc.jpg',
+    pageUrl: 'https://www.reddit.com/gallery/1xyz999',
+    isRedditPage: true,
+    galleryIndex: 2,
+    galleryTotal: 5,
+  });
+  assertEqual(
+    galSlide,
+    '[r_BotanicalIllustration] Autumn Botanical Prints (2 of 5).jpg',
+    'Numbers gallery slides deterministically with (N of M)'
+  );
+
+  // Imgur www.imgur.com & _d mobile suffix rewrite inside <source> sourceUrls
+  assertEqual(
+    core.rewriteImgurVideoUrl('https://www.imgur.com/AbCd123_d.gifv?maxwidth=760'),
+    'https://i.imgur.com/AbCd123.mp4',
+    'Rewrites www.imgur.com _d.gifv to full-res i.imgur.com .mp4'
+  );
+  const srcTagGifv = core.extractVideoCandidates({
+    sourceUrls: ['https://i.imgur.com/XyZ9876.gifv'],
+    pageUrl: 'https://www.reddit.com/r/gifs/comments/1a2b3c/loop/',
+  });
+  assertArrayEqual(
+    srcTagGifv.directUrls,
+    ['https://i.imgur.com/XyZ9876.mp4'],
+    'Rewrites Imgur .gifv inside sourceUrls to direct .mp4'
+  );
+
+  // Legacy extensionless v.redd.it DASH video-only track rejected from directUrls
+  assertEqual(
+    core.isVRedditDashVideoOnlyUrl('https://v.redd.it/abc123xyz/DASH_2_4_M'),
+    true,
+    'Flags legacy extensionless v.redd.it DASH_2_4_M track as video-only'
+  );
+  const legacyDash = core.extractVideoCandidates({
+    postContentUrl: 'https://v.redd.it/abc123xyz/DASH_2_4_M',
+    pageUrl: 'https://www.reddit.com/r/videos/comments/1a2b3c/old_clip/',
+  });
+  assertArrayEqual(legacyDash.directUrls, [], 'Excludes legacy extensionless DASH_2_4_M from directUrls');
+  assertEqual(legacyDash.vRedditId, 'abc123xyz', 'Still extracts vRedditId from legacy DASH_2_4_M URL');
+
+  // HTML-entity-encoded &amp; inside preview.redd.it .gif?format=mp4 URL
+  const ampGif = core.extractVideoCandidates({
+    videoSrc: 'https://preview.redd.it/anim999.gif?format=mp4&amp;s=deadbeef',
+    pageUrl: 'https://www.reddit.com/r/gifs/comments/1a2b3c/test/',
+  });
+  assertArrayEqual(
+    ampGif.directUrls,
+    ['https://preview.redd.it/anim999.gif?format=mp4&s=deadbeef'],
+    'Decodes &amp; in preview.redd.it .gif?format=mp4 URLs'
+  );
+
+  // HEIF/HEVC ftyp brands rejected as non-video
+  assertEqual(
+    core.detectVideoFormat(
+      new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x73, 0x66, 0x31])
+    ),
+    'unknown',
+    'Rejects HEIF image sequence brand msf1 in detectVideoFormat'
+  );
+
+  // Vimeo direct page & Streamable /o/ short links
+  assertEqual(core.isShortVideoPageUrl('https://vimeo.com/123456789'), true, 'Matches vimeo.com/<id> video URL');
+  assertEqual(core.isShortVideoPageUrl('https://streamable.com/o/abcd12'), true, 'Matches streamable.com/o/<id> URL');
+
+  // Cycle 2 regressions: malformed URLs and non-Reddit /gallery/ URLs must return null cleanly
+  assertEqual(core.extractArtsyImageInfo('not-a-url'), null, 'extractArtsyImageInfo returns null on malformed URL');
+  assertEqual(
+    core.extractArtsyImageInfo('https://example.com/gallery/xyz999'),
+    null,
+    'extractArtsyImageInfo ignores non-Artsy /gallery/ URLs'
+  );
+  assertEqual(
+    core.extractArtsyImageInfo('https://d7hftxdivxxvm.cloudfront.net/?src=not-a-url'),
+    null,
+    'extractArtsyImageInfo returns null when inner src param is malformed'
+  );
+  assertEqual(
+    core.parseRedditPermalink('not-a-url'),
+    null,
+    'parseRedditPermalink returns null cleanly on malformed URL'
+  );
+  assertEqual(
+    core.parseRedditPermalink('https://example.com/gallery/xyz999'),
+    null,
+    'parseRedditPermalink ignores non-Reddit /gallery/ URLs'
+  );
+}
+
 console.log(`Core tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   Deno.exit(1);

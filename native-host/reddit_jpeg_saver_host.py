@@ -12,6 +12,7 @@ import errno
 import json
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
@@ -22,14 +23,30 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_IMAGE_BYTES = 60 * 1024 * 1024
 MAX_VIDEO_BYTES = 400 * 1024 * 1024
+MAX_STEM_UTF8_BYTES = 200
 USER_DIR_RE = re.compile(r'^\s*(XDG_[A-Z]+_DIR)\s*=\s*"([^"]+)"\s*$')
 VREDDIT_DASH_VIDEO_ONLY_RE = re.compile(
-    r"^/[^/]+/(?:DASH|CMAF)_(?!AUDIO)[A-Za-z0-9_.-]+\.mp4$", re.IGNORECASE
+    r"^/[^/]+/(?:DASH|CMAF)_(?!AUDIO)[A-Za-z0-9_.-]+(?:\.mp4)?$", re.IGNORECASE
 )
-IMAGE_FTYP_BRANDS = {b"avif", b"avis", b"heic", b"heix", b"heim", b"heis", b"mif1"}
+IMGUR_VIDEO_PATH_RE = re.compile(
+    r"^/([A-Za-z0-9]{5,12})(?:_d)?\.(?:gifv|gif|mp4|webm)$", re.IGNORECASE
+)
+WINDOWS_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)", re.IGNORECASE)
+IMAGE_FTYP_BRANDS = {
+    b"avif",
+    b"avis",
+    b"heic",
+    b"heix",
+    b"heim",
+    b"heis",
+    b"hevc",
+    b"hevx",
+    b"mif1",
+    b"msf1",
+}
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -79,6 +96,30 @@ def format_display_dir(path):
     return path
 
 
+def _truncate_utf8_bytes(text, max_bytes):
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    out = []
+    used = 0
+    for ch in text:
+        cb = len(ch.encode("utf-8"))
+        if used + cb > max_bytes:
+            break
+        out.append(ch)
+        used += cb
+    return "".join(out)
+
+
+def _strip_data_url_prefix(b64_data):
+    if not isinstance(b64_data, str):
+        return ""
+    s = b64_data.strip()
+    if s.startswith("data:") and ";base64," in s[:80]:
+        return s.split(";base64,", 1)[1]
+    return s
+
+
 def sanitize_basename(
     raw_name,
     default_stem="reddit-image",
@@ -89,6 +130,8 @@ def sanitize_basename(
         raw_name = ""
     base = os.path.basename(raw_name.replace("\\", "/")).strip()
     base = re.sub(r"[\x00-\x1f\x7f]", " ", base)
+    base = re.sub(r'[*?<>:"/|\\]+', " - ", base)
+    base = re.sub(r"\s+", " ", base).strip()
     base = base.lstrip(".").rstrip(" .")
     if not base or base in (".", ".."):
         base = f"{default_stem}{default_ext}"
@@ -96,29 +139,81 @@ def sanitize_basename(
     if ext.lower() not in allowed_exts:
         ext = default_ext
     stem = stem.strip(" .") or default_stem
+    if WINDOWS_RESERVED_RE.match(stem):
+        stem = WINDOWS_RESERVED_RE.sub(r"\1_", stem, count=1)
+    stem = _truncate_utf8_bytes(stem, MAX_STEM_UTF8_BYTES).strip(" .") or default_stem
+    if WINDOWS_RESERVED_RE.match(stem):
+        stem = WINDOWS_RESERVED_RE.sub(r"\1_", stem, count=1)
     return stem, ext.lower()
+
+
+def _atomic_copy_excl(src_tmp_path, dest_path):
+    """Collision-safe exclusive-create fallback for filesystems that disallow hard links (EXDEV/EPERM/EOPNOTSUPP)."""
+    fd = os.open(dest_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as out_fh, open(src_tmp_path, "rb") as in_fh:
+            shutil.copyfileobj(in_fh, out_fh, length=256 * 1024)
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+    except Exception:
+        try:
+            os.unlink(dest_path)
+        except OSError:
+            pass
+        raise
+    try:
+        os.unlink(src_tmp_path)
+    except OSError:
+        pass
 
 
 def commit_unique_file(target_dir, stem, ext, src_tmp_path):
     os.makedirs(target_dir, exist_ok=True)
     os.chmod(src_tmp_path, 0o644)
     byte_length = os.path.getsize(src_tmp_path)
+    safe_stem = _truncate_utf8_bytes(stem or "file", MAX_STEM_UTF8_BYTES).strip(" .") or "file"
 
-    for idx in range(0, 1000):
-        candidate = f"{stem}{ext}" if idx == 0 else f"{stem} ({idx}){ext}"
+    for idx in range(0, 10000):
+        candidate = f"{safe_stem}{ext}" if idx == 0 else f"{safe_stem} ({idx}){ext}"
         dest_path = os.path.join(target_dir, candidate)
         try:
             os.link(src_tmp_path, dest_path)
-            os.unlink(src_tmp_path)
+            try:
+                os.unlink(src_tmp_path)
+            except OSError:
+                pass
             return dest_path, candidate, byte_length
         except FileExistsError:
             continue
         except OSError as exc:
             if exc.errno in (errno.EPERM, errno.EXDEV, errno.EOPNOTSUPP):
-                if not os.path.exists(dest_path):
-                    shutil.move(src_tmp_path, dest_path)
+                try:
+                    _atomic_copy_excl(src_tmp_path, dest_path)
                     return dest_path, candidate, byte_length
-                continue
+                except FileExistsError:
+                    continue
+            raise
+
+    # Extreme fallback when 10,000 sequential collisions exist
+    for _ in range(32):
+        candidate = f"{safe_stem} ({secrets.token_hex(4)}){ext}"
+        dest_path = os.path.join(target_dir, candidate)
+        try:
+            os.link(src_tmp_path, dest_path)
+            try:
+                os.unlink(src_tmp_path)
+            except OSError:
+                pass
+            return dest_path, candidate, byte_length
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EXDEV, errno.EOPNOTSUPP):
+                try:
+                    _atomic_copy_excl(src_tmp_path, dest_path)
+                    return dest_path, candidate, byte_length
+                except FileExistsError:
+                    continue
             raise
     raise RuntimeError("Could not find an available unique filename")
 
@@ -229,6 +324,19 @@ def is_http_url(url):
         return False
 
 
+def rewrite_imgur_video_url(url):
+    if not is_http_url(url):
+        return ""
+    parsed = urllib.parse.urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if host not in ("imgur.com", "www.imgur.com", "i.imgur.com", "m.imgur.com"):
+        return ""
+    m = IMGUR_VIDEO_PATH_RE.match(parsed.path or "")
+    if not m:
+        return ""
+    return f"https://i.imgur.com/{m.group(1)}.mp4"
+
+
 def is_vreddit_dash_video_only(url):
     if not is_http_url(url):
         return False
@@ -270,7 +378,9 @@ def download_url_to_file(url, dest_path, max_bytes=MAX_VIDEO_BYTES, referer="", 
             last_err = "Empty HTTP response"
         except urllib.error.HTTPError as exc:
             last_err = f"HTTP {exc.code}"
-            if exc.code != 403:
+            code = exc.code
+            exc.close()
+            if code not in (401, 403, 406):
                 break
         except Exception as exc:
             last_err = str(exc)
@@ -287,6 +397,13 @@ def _strip_ns(tag):
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
+def _safe_int(val, default=0):
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def parse_vreddit_mpd(xml_bytes, base_url):
     root = ET.fromstring(xml_bytes)
     video_cands = []
@@ -297,11 +414,13 @@ def parse_vreddit_mpd(xml_bytes, base_url):
             continue
         set_content_type = (elem.attrib.get("contentType") or "").lower()
         set_mime = (elem.attrib.get("mimeType") or "").lower()
+        set_codecs = (elem.attrib.get("codecs") or "").lower()
 
         for child in elem:
             if _strip_ns(child.tag) != "Representation":
                 continue
             rep_mime = (child.attrib.get("mimeType") or set_mime).lower()
+            rep_codecs = (child.attrib.get("codecs") or set_codecs).lower()
             base_url_text = ""
             has_audio_cfg = False
             for sub in child:
@@ -317,23 +436,39 @@ def parse_vreddit_mpd(xml_bytes, base_url):
             if not is_http_url(full_url):
                 continue
 
-            bw = int(child.attrib.get("bandwidth") or 0)
-            width = int(child.attrib.get("width") or 0)
-            height = int(child.attrib.get("height") or 0)
+            bw = _safe_int(child.attrib.get("bandwidth"), 0)
+            width = _safe_int(child.attrib.get("width"), 0)
+            height = _safe_int(child.attrib.get("height"), 0)
 
+            has_video_codec = any(
+                tok in rep_codecs
+                for tok in ("avc1", "avc3", "hev1", "hvc1", "vp09", "vp9", "av01", "mp4v")
+            )
+            has_audio_codec = any(
+                tok in rep_codecs
+                for tok in ("mp4a", "opus", "ac-3", "ec-3", "vorbis")
+            )
+            is_explicit_video = (
+                (set_content_type == "video" and not rep_mime.startswith("audio/"))
+                or rep_mime.startswith("video/")
+                or has_video_codec
+                or width > 0
+                or height > 0
+            )
             is_audio = (
-                set_content_type == "audio"
-                or rep_mime.startswith("audio/")
-                or has_audio_cfg
-                or "audio" in base_url_text.lower()
+                not is_explicit_video
+                and (
+                    set_content_type == "audio"
+                    or rep_mime.startswith("audio/")
+                    or has_audio_cfg
+                    or "audio" in base_url_text.lower()
+                    or has_audio_codec
+                )
             )
             is_video = (
                 not is_audio
                 and (
-                    set_content_type == "video"
-                    or rep_mime.startswith("video/")
-                    or width > 0
-                    or height > 0
+                    is_explicit_video
                     or base_url_text.lower().startswith(("dash_", "cmaf_"))
                 )
             )
@@ -421,7 +556,14 @@ def download_vreddit_muxed(v_id, work_dir):
         f"https://v.redd.it/{v_id}/DASHPlaylist.mpd",
         work_dir,
         fallback_hls=f"https://v.redd.it/{v_id}/HLSPlaylist.m3u8",
-        audio_probes=("DASH_AUDIO_128.mp4", "DASH_AUDIO_64.mp4", "DASH_audio.mp4"),
+        audio_probes=(
+            "CMAF_AUDIO_128.mp4",
+            "CMAF_AUDIO_64.mp4",
+            "DASH_AUDIO_128.mp4",
+            "DASH_AUDIO_64.mp4",
+            "DASH_audio.mp4",
+            "audio",
+        ),
     )
 
 
@@ -570,7 +712,7 @@ def handle_save_video(msg):
         # Tier 1: Inline base64 video payload
         if isinstance(b64_data, str) and b64_data:
             try:
-                raw_bytes = base64.b64decode(b64_data, validate=True)
+                raw_bytes = base64.b64decode(_strip_data_url_prefix(b64_data), validate=True)
                 if 128 <= len(raw_bytes) <= MAX_VIDEO_BYTES:
                     fmt, ext = detect_video_container(raw_bytes[:32])
                     if fmt:
@@ -585,9 +727,21 @@ def handle_save_video(msg):
 
         # Tier 2: Direct pre-muxed video URLs (packaged-media.redd.it, preview.redd.it mp4, Imgur, <video src>)
         if not chosen_path:
-            for idx, url in enumerate(direct_urls):
-                if not is_http_url(url) or is_vreddit_dash_video_only(url):
+            normalized_direct = []
+            seen_direct = set()
+            for raw_url in direct_urls:
+                if not isinstance(raw_url, str):
                     continue
+                cand = rewrite_imgur_video_url(raw_url) or raw_url.strip()
+                if not is_http_url(cand) or is_vreddit_dash_video_only(cand):
+                    continue
+                if urllib.parse.urlparse(cand).path.lower().endswith(".gifv"):
+                    continue
+                if cand not in seen_direct:
+                    seen_direct.add(cand)
+                    normalized_direct.append(cand)
+
+            for idx, url in enumerate(normalized_direct):
                 direct_path = os.path.join(work_dir, f"direct_{idx}.bin")
                 ok, err = download_url_to_file(url, direct_path, referer=page_url, timeout=25)
                 if not ok:
@@ -698,7 +852,7 @@ def handle_message(msg):
         if not isinstance(b64_data, str) or not b64_data:
             return {"ok": False, "error": "Missing base64Data"}
         try:
-            raw_bytes = base64.b64decode(b64_data, validate=True)
+            raw_bytes = base64.b64decode(_strip_data_url_prefix(b64_data), validate=True)
         except Exception as exc:
             return {"ok": False, "error": f"Invalid base64 image data: {exc}"}
 
